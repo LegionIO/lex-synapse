@@ -122,8 +122,9 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::Confidence do
   end
 
   describe 'VALID_ORIGINS' do
-    it 'matches STARTING_SCORES keys' do
-      expect(described_class::VALID_ORIGINS.map(&:to_sym)).to contain_exactly(*described_class::STARTING_SCORES.keys)
+    it 'matches the default starting score keys' do
+      scores = Legion::Extensions::Synapse.default_settings[:confidence][:starting_scores]
+      expect(Legion::Extensions::Synapse::Helpers::Confidence::VALID_ORIGINS.map(&:to_sym)).to contain_exactly(*scores.keys)
     end
   end
 
@@ -197,7 +198,7 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::Confidence do
   end
 
   describe '.decay' do
-    it 'reduces confidence by DECAY_RATE after 1 hour' do
+    it 'reduces confidence by the default hourly rate after 1 hour' do
       expect(described_class.decay(1.0, hours: 1)).to be_within(0.0001).of(0.998)
     end
 

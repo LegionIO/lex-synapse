@@ -27,6 +27,7 @@ module Legion
 
             model = Legion::Extensions::Synapse::Data::Model::Synapse
             signals = Legion::Extensions::Synapse::Data::Model::SynapseSignal
+            rate = Legion::Extensions::Synapse::Settings.section(name: :confidence)[:decay_rate]
             decayed = 0
             model.where(status: 'active').each do |synapse|
               last_signal = signals.where(synapse_id: synapse.id).order(Sequel.desc(:created_at)).first&.created_at
@@ -34,7 +35,7 @@ module Legion
               hours = ((now - idle_start) / 3600).floor
               next unless hours.positive?
 
-              factor = Legion::Extensions::Synapse::Helpers::Confidence::DECAY_RATE**hours
+              factor = rate**hours
               recent_activity = signals.where(synapse_id: synapse.id).where { created_at > idle_start }
               changed = model.where(id: synapse.id, status: 'active', last_decay_at: synapse.last_decay_at)
                              .exclude(recent_activity.exists)

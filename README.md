@@ -50,7 +50,7 @@ Layer 3 (Mind)   — GAIA cognitive coordination + Apollo shared knowledge
 
 ### Confidence Scoring
 
-Each synapse has a confidence score (0.0-1.0) that governs what it's allowed to do:
+Each synapse has a confidence score between 0 and 1. The default permission thresholds are shown below.
 
 | Range | Mode | Permitted Actions |
 |-------|------|-------------------|
@@ -59,13 +59,26 @@ Each synapse has a confidence score (0.0-1.0) that governs what it's allowed to 
 | 0.6 <= confidence < 0.8 | TRANSFORM | Can filter + transform within defined schemas |
 | 0.8 <= confidence <= 1.0 | AUTONOMOUS | Generates proposals for self-modification |
 
-**Starting scores**: explicit=0.7, emergent=0.3, seeded=0.5
+Configure the routing policy under `extensions.synapse.confidence`. Partial overrides
+retain the other defaults. Numbers must be finite. Invalid values fall back to their
+defaults, and invalid autonomy thresholds restore the entire default ordering.
 
-Observe-mode pass-through and clean attention rejections are neutral: they neither change confidence nor advance/reset the success streak. Signals retain the conditioner verdict even when observe mode passes the payload through. A confirmed downstream success credits an observe evaluation once (+0.02 and its success-streak increment), so an observing synapse can recover; eligible evaluations already credited at evaluation time are never credited again.
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `starting_scores` | `explicit` 0.7, `emergent` 0.3, `seeded` 0.5 | Initial confidence from 0 to 1 for each origin. Existing records retain their scores. |
+| `unknown_origin_score` | 0.5 | Initial confidence from 0 to 1 for an unrecognized origin. This does not change the set of known origins or the neutral human-report estimate. |
+| `adjustments` | `success` +0.02, `failure` −0.05, `validation_failure` −0.03, `consecutive_bonus` +0.05 | Rewards and bonuses range from 0 to 1. Penalties range from −1 to 0. The final score stays between 0 and 1. |
+| `consecutive_bonus_threshold` | 50 | Nonnegative integer. The first bonus applies on the next consecutive success, by default the 51st. A failure resets the streak. |
+| `decay_rate` | 0.998 | Multiplier from 0 to 1 per complete idle hour. Set to 1 to preserve the current score. |
+| `autonomy_thresholds` | `filter` 0.3, `transform` 0.6, `autonomous` 0.8 | Inclusive lower bounds satisfying `0 < filter < transform < autonomous <= 1`. |
+| `elevated_pain_threshold` | 0.3 | GAIA reports count active synapses below this value, from 0 to 1. This diagnostic threshold grants no permissions. |
 
-**Adjustments**: eligible evaluation success +0.02, failure -0.05, validation failure -0.03, more than 50 consecutive successful evaluations +0.05 bonus (streak persisted; failures reset it)
-
-**Decay**: Unused synapses fade at 0.998x per hour (~4.7% per day of inactivity; half-life ~14.4 days)
+Each evaluation uses its initial mode for attention and transformation. Observe-mode
+pass-through and clean attention rejections leave confidence and the streak unchanged.
+The stored signal retains the conditioner verdict. A confirmed downstream success
+credits an observe evaluation once. An evaluation already credited cannot earn
+a second reward. The in-memory helper and atomic database updates use the same
+policy. Existing proposal and review controls still apply.
 
 ### Reported benefit of private work
 
@@ -77,7 +90,7 @@ topic and a boolean `success` reported by the human. The caller joins reports
 to verified work and supersedes corrected grades before scoring.
 
 An empty history scores 0.5. Each direct report adds one vote to a symmetric
-Beta(1, 1) prior. All other topics together supply less than one vote.
+prior, which defaults to Beta(1, 1). All other topics together supply less than one vote.
 The latest direct human decision across the full validated history controls
 `declined`. A shorter scoring window cannot hide a direct rejection.
 
@@ -85,6 +98,7 @@ Configure the scoring policy under `extensions.synapse.confidence`.
 
 | Setting | Default | Effect |
 | --- | ---: | --- |
+| `report_prior_weight` | 1.0 | Positive weight on each side of the symmetric prior. The combined weight must be finite. Larger values pull estimates toward 0.5. |
 | `max_report_history` | 128 | Score the newest 1 to 128 distinct valid receipts after ordering and deduplication. |
 | `related_topic_weight` | 1.0 | Multiply the contribution from other topics by a number from 0 to 1. Zero excludes their votes. |
 
@@ -100,7 +114,7 @@ confidence, autonomy and permissions unchanged.
 ### Pain Signals
 
 Downstream task failures propagate backward through the chain:
-- Each failure reduces confidence by 0.05
+- Each failure reduces confidence by 0.05 by default
 - 3+ consecutive failures trigger auto-revert to last known-good state (calls `revert` directly)
 - Extreme failure rates trigger dampening (homeostasis)
 
@@ -253,7 +267,7 @@ The challenge cycle automatically applies auto-accepted proposals. HIGH/CRITICAL
 
 ### Idle decay timing
 
-Only active synapses with at least one complete hour since their most recent signal are eligible for idle decay. The actor applies `0.998 ** elapsed_whole_hours`, measuring from the latest of creation time, last signal, and the persisted `last_decay_at` checkpoint. A recent signal resets the idle interval. Fractional hours remain for the next tick. A delayed tick or restart catches up the current idle interval; repeated ticks do not apply the same hours twice. Confidence is multiplied in SQL and the checkpoint advances in the same conditional update, without an explicit row lock. Changed checkpoints and newly arrived signals prevent stale ticks from writing. Existing rows receive the upgrade timestamp as their initial checkpoint so pre-upgrade idle hours are not charged twice.
+Only active synapses with at least one complete hour since their most recent signal are eligible for idle decay. The actor applies `decay_rate ** elapsed_whole_hours` (default rate 0.998), measuring from the latest of creation time, last signal, and the persisted `last_decay_at` checkpoint. A recent signal resets the idle interval. Fractional hours remain for the next tick. A delayed tick or restart catches up the current idle interval; repeated ticks do not apply the same hours twice. Confidence is multiplied in SQL and the checkpoint advances in the same conditional update, without an explicit row lock. Changed checkpoints and newly arrived signals prevent stale ticks from writing. Existing rows receive the upgrade timestamp as their initial checkpoint so pre-upgrade idle hours are not charged twice.
 
 ## License
 

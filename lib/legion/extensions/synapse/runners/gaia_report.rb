@@ -36,7 +36,7 @@ module Legion
             dampened = synapses.select { |s| s.status == 'dampened' }
             observing = synapses.select { |s| s.status == 'observing' }
 
-            pain_threshold = 0.3
+            pain_threshold = Legion::Extensions::Synapse::Settings.section(name: :confidence)[:elevated_pain_threshold]
             elevated_pain = active.select { |s| s.confidence < pain_threshold }
 
             {

@@ -13,23 +13,6 @@ module Legion
           VALID_OUTCOMES = %w[success failed].freeze
           REPORT_FLAGS = [true, false].freeze
 
-          STARTING_SCORES = { explicit: 0.7, emergent: 0.3, seeded: 0.5 }.freeze
-          ADJUSTMENTS = {
-            success:            0.02,
-            failure:            -0.05,
-            validation_failure: -0.03,
-            consecutive_bonus:  0.05
-          }.freeze
-          DECAY_RATE = 0.998
-          CONSECUTIVE_BONUS_THRESHOLD = 50
-
-          AUTONOMY_RANGES = {
-            observe:    0.0...0.3,
-            filter:     0.3...0.6,
-            transform:  0.6...0.8,
-            autonomous: 0.8..1.0
-          }.freeze
-
           class << self
             # Only reports linked to verified work by the learning layer enter
             # this estimate. A related topic contributes less than one vote in
@@ -43,34 +26,39 @@ module Legion
               same, other = rows.partition { |row| row[:matched] }
               transfer = policy[:related_topic_weight].to_f / (1 + other.size)
               successes = same.count { |row| row[:success] } + (transfer * other.count { |row| row[:success] })
-              estimate = (1.0 + successes) / (2.0 + same.size + (transfer * other.size))
+              prior = policy[:report_prior_weight]
+              estimate = (prior + successes) / ((2 * prior) + same.size + (transfer * other.size))
               { estimate: estimate.round(6), reports: rows.size, same_topic: same.size,
                 helpful: rows.count { |row| row[:success] }, declined: latest&.fetch(:success) == false }
             end
 
-            def starting_score(origin)
-              STARTING_SCORES.fetch(origin.to_sym, 0.5)
+            def starting_score(origin, **)
+              policy = Legion::Extensions::Synapse::Settings.section(name: :confidence)
+              policy[:starting_scores].fetch(origin.to_sym, policy[:unknown_origin_score])
             end
 
-            def adjust(confidence, event, consecutive_successes: 0)
-              delta = ADJUSTMENTS.fetch(event, 0)
+            def adjust(confidence, event, consecutive_successes: 0, **)
+              policy = Legion::Extensions::Synapse::Settings.section(name: :confidence)
+              delta = policy[:adjustments].fetch(event, 0)
               result = confidence + delta
-              result += ADJUSTMENTS[:consecutive_bonus] if event == :success && consecutive_successes > CONSECUTIVE_BONUS_THRESHOLD
+              result += policy[:adjustments][:consecutive_bonus] if event == :success && consecutive_successes > policy[:consecutive_bonus_threshold]
               new_confidence = clamp(result)
               Legion::Events.emit('synapse.confidence_update', delta: delta, event: event, new_confidence: new_confidence) if defined?(Legion::Events)
               new_confidence
             end
 
-            def decay(confidence, hours: 1)
-              clamp(confidence * (DECAY_RATE**hours))
+            def decay(confidence, hours: 1, **)
+              rate = Legion::Extensions::Synapse::Settings.section(name: :confidence)[:decay_rate]
+              clamp(confidence * (rate**hours))
             end
 
             # Arithmetic uses the current stored values, never a caller's stale snapshot.
             def adjust_persisted(synapse:, event:, **)
-              delta = ADJUSTMENTS.fetch(event)
+              policy = Legion::Extensions::Synapse::Settings.section(name: :confidence)
+              delta = policy[:adjustments].fetch(event)
               streak = event == :success ? Sequel[:consecutive_successes] + 1 : 0
               adjustment = delta
-              adjustment += Sequel.case({ (streak > CONSECUTIVE_BONUS_THRESHOLD) => ADJUSTMENTS[:consecutive_bonus] }, 0) if event == :success
+              adjustment += Sequel.case({ (streak > policy[:consecutive_bonus_threshold]) => policy[:adjustments][:consecutive_bonus] }, 0) if event == :success
               confidence = Sequel[:confidence] + adjustment
               clamped = Sequel.case({ (confidence < 0.0) => 0.0, (confidence > 1.0) => 1.0 }, confidence)
               synapse.class.where(id: synapse.id).update(confidence: clamped, consecutive_successes: streak)
@@ -79,23 +67,27 @@ module Legion
               synapse.confidence
             end
 
-            def autonomy_mode(confidence)
-              AUTONOMY_RANGES.each do |mode, range|
-                return mode if range.include?(confidence)
-              end
+            def autonomy_mode(confidence, **)
+              return :observe unless confidence.is_a?(Numeric) && confidence.real? && confidence.between?(0.0, 1.0)
+
+              limits = Legion::Extensions::Synapse::Settings.section(name: :confidence)[:autonomy_thresholds]
+              return :autonomous if confidence >= limits[:autonomous]
+              return :transform if confidence >= limits[:transform]
+              return :filter if confidence >= limits[:filter]
+
               :observe
             end
 
-            def can_filter?(confidence)
-              confidence >= 0.3
+            def can_filter?(confidence, **)
+              autonomy_mode(confidence) != :observe
             end
 
-            def can_transform?(confidence)
-              confidence >= 0.6
+            def can_transform?(confidence, **)
+              %i[transform autonomous].include?(autonomy_mode(confidence))
             end
 
-            def can_self_modify?(confidence)
-              confidence >= 0.8
+            def can_self_modify?(confidence, **)
+              autonomy_mode(confidence) == :autonomous
             end
 
             private

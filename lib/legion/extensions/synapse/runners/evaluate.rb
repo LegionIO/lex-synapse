@@ -22,8 +22,10 @@ module Legion
             return { success: false, error: 'synapse not found' } unless synapse
             return { success: false, error: 'synapse not active' } unless Helpers::Confidence::EVALUABLE_STATUSES.include?(synapse.status)
 
-            proposal_eligible = Legion::Extensions::Synapse::Helpers::Confidence.can_self_modify?(synapse.confidence)
-            mode = Helpers::Confidence.autonomy_mode(synapse.confidence)
+            # Keep one mode through attention and transformation. A settings
+            # reload must not elevate an observation while it is in flight.
+            initial_confidence = synapse.confidence
+            mode = Legion::Extensions::Synapse::Helpers::Confidence.autonomy_mode(initial_confidence)
             start_time = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond)
 
             # Step 1: Attention check
@@ -38,7 +40,7 @@ module Legion
             end
 
             # Step 2: Transform (if attention passed and confidence allows)
-            transform_result = if attention_result[:passed] && Helpers::Confidence.can_transform?(synapse.confidence)
+            transform_result = if attention_result[:passed] && %i[transform autonomous].include?(mode)
                                  run_transform(synapse, payload, transformer_client)
                                else
                                  { success: attention_result[:passed], result: payload }
@@ -61,7 +63,8 @@ module Legion
                                                           mode: mode, attention_result: attention_result)
 
             # Step 5: Generate proposals if autonomous
-            if (proposal_eligible || Helpers::Confidence.can_self_modify?(new_confidence)) && Helpers::Proposals.reactive?
+            promoted = new_confidence > initial_confidence && Legion::Extensions::Synapse::Helpers::Confidence.can_self_modify?(new_confidence)
+            if (mode == :autonomous || promoted) && Legion::Extensions::Synapse::Helpers::Proposals.reactive?
               propose_reactive(
                 synapse: synapse, payload: payload, signal_id: signal_record&.id,
                 attention_result: attention_result, transform_result: transform_result,

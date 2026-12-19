@@ -3,7 +3,8 @@
 ## [0.4.41] - 2026-12-18
 ### Added
 - `Legion::Extensions::Synapse::Helpers::Confidence.reported_benefit` scores distinct, attributed human assessments of verified work. Feedback from other topics has bounded influence and the latest direct rejection vetoes the approach for the current topic.
-- Configure the recent scoring window and related-topic weight under `extensions.synapse.confidence`. Keep the latest direct decision across the full validated history.
+- Configure the recent scoring window, symmetric prior weight and related-topic weight under `extensions.synapse.confidence`. Keep the latest direct decision across the full validated history.
+- Configure initial scores including the unknown-origin fallback, reward and penalty adjustments, streak bonuses, idle decay, ordered autonomy thresholds and the GAIA pain threshold in the same section. Standalone and persisted scoring share the validated policy and existing defaults.
 - Expose the routing report, health summary and recent mutation summary as deferred, read-only tools. Private feedback scoring remains local.
 
 ### Changed
