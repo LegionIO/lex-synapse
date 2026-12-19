@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.41] - 2026-12-18
+### Added
+- `Legion::Extensions::Synapse::Helpers::Confidence.reported_benefit` scores distinct, attributed human assessments of verified work. Feedback from other topics has bounded influence and the latest direct rejection vetoes the approach for the current topic.
+
 ## [0.4.40] - 2026-11-22
 ### Fixed
 - Fingerprint shared pattern bodies so Apollo content normalization cannot collapse case-sensitive template changes into an older pattern (fixes #30).

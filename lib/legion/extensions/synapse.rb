@@ -9,17 +9,12 @@ module Legion
     module Synapse
       extend Legion::Extensions::Core if Legion::Extensions.const_defined? :Core, false
 
-      def self.remote_invocable?
-        false
-      end
-
-      def self.mcp_tools?
-        false
-      end
-
-      def self.mcp_tools_deferred?
-        false
-      end
+      def self.transport_required? = false
+      def self.skills_required? = false
+      def self.remote_invocable? = false
+      def self.mcp_tools? = false
+      def self.mcp_tools_deferred? = false
+      def self.sticky_tools? = false
 
       def self.data_required?
         true

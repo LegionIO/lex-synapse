@@ -67,6 +67,21 @@ Observe-mode pass-through and clean attention rejections are neutral: they neith
 
 **Decay**: Unused synapses fade at 0.998x per hour (~4.7% per day of inactivity; half-life ~14.4 days)
 
+### Reported benefit of private work
+
+`Legion::Extensions::Synapse::Helpers::Confidence.reported_benefit(reports:)`
+accepts up to 128 attributed human reports from the learning layer, scoped to
+one relationship, task domain and approach. Each report contains a SHA-256
+receipt `id`, its original `order` in history, a boolean `matched` for the current
+topic and a boolean `success` reported by the human. The caller joins reports
+to verified work and supersedes corrected grades before scoring.
+
+An empty history scores 0.5. Each direct report adds one vote to a symmetric
+Beta(1, 1) prior. All other topics together supply less than one vote. The
+latest direct negative report also sets `declined`, so an approach that the
+person rejected cannot win on popularity alone. This calculation neither
+publishes events nor changes routing confidence, autonomy or permissions.
+
 ### Pain Signals
 
 Downstream task failures propagate backward through the chain:

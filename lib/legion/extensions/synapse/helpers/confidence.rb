@@ -9,6 +9,8 @@ module Legion
           EVALUABLE_STATUSES = %w[active observing].freeze
           VALID_ORIGINS = %w[explicit emergent seeded].freeze
           VALID_OUTCOMES = %w[success failed].freeze
+          REPORT_FLAGS = [true, false].freeze
+          MAX_REPORT_HISTORY = 128
 
           STARTING_SCORES = { explicit: 0.7, emergent: 0.3, seeded: 0.5 }.freeze
           ADJUSTMENTS = {
@@ -28,6 +30,19 @@ module Legion
           }.freeze
 
           class << self
+            # Only reports linked to verified work by the learning layer enter
+            # this estimate. A related topic contributes less than one vote in
+            # aggregate and cannot override a direct rejection on this topic.
+            def reported_benefit(reports:, **)
+              rows = benefit_reports(reports)
+              same, other = rows.partition { |row| row[:matched] }
+              transfer = 1.0 / (1 + other.size)
+              successes = same.count { |row| row[:success] } + (transfer * other.count { |row| row[:success] })
+              estimate = (1.0 + successes) / (2.0 + same.size + (transfer * other.size))
+              { estimate: estimate.round(6), reports: rows.size, same_topic: same.size,
+                helpful: rows.count { |row| row[:success] }, declined: same.last&.fetch(:success) == false }
+            end
+
             def starting_score(origin)
               STARTING_SCORES.fetch(origin.to_sym, 0.5)
             end
@@ -79,6 +94,17 @@ module Legion
             end
 
             private
+
+            def benefit_reports(reports)
+              return [] unless reports.is_a?(Array) && reports.size <= MAX_REPORT_HISTORY
+
+              rows = reports.select do |row|
+                row.is_a?(Hash) && row.size == 4 && row[:id].is_a?(String) && row[:id].ascii_only? &&
+                  row[:id].match?(/\A[0-9a-f]{64}\z/) && row[:order].is_a?(Integer) && row[:order].between?(0, MAX_REPORT_HISTORY - 1) &&
+                  REPORT_FLAGS.include?(row[:success]) && REPORT_FLAGS.include?(row[:matched])
+              end
+              rows.sort_by { |row| row[:order] }.uniq { |row| row[:id] }
+            end
 
             def clamp(value)
               value.clamp(0.0, 1.0)

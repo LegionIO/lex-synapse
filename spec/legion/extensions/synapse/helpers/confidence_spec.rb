@@ -4,6 +4,47 @@ require 'spec_helper'
 require 'legion/extensions/synapse/helpers/confidence'
 
 RSpec.describe Legion::Extensions::Synapse::Helpers::Confidence do
+  describe '.reported_benefit' do
+    def report(index:, matched: true, success: true, **)
+      { id: format('%064x', index), order: index, matched: matched, success: success }
+    end
+
+    it 'starts neutral without reports, regardless of technical completions' do
+      neutral = { estimate: 0.5, reports: 0, same_topic: 0, helpful: 0, declined: false }
+      expect(described_class.reported_benefit(reports: [], trace_id: 1)).to eq(neutral)
+      expect(described_class.reported_benefit(reports: [report(index: 0).merge(kind: 'check')])).to eq(neutral)
+    end
+
+    it 'uses an independent vote only once and keeps inputs unchanged' do
+      row = report(index: 1).freeze
+      result = described_class.reported_benefit(reports: [row, row, row].freeze)
+      expect(result).to include(estimate: 0.666667, reports: 1, helpful: 1, same_topic: 1, declined: false)
+    end
+
+    it 'keeps all related reports together below the weight of a single matching report' do
+      related = Array.new(120) { |i| report(index: i, matched: false) }
+      direct = report(index: 122, success: false)
+      result = described_class.reported_benefit(reports: [direct, *related])
+      expect(result).to include(declined: true, reports: 121, helpful: 120, same_topic: 1)
+      expect(result[:estimate]).to be < 0.5
+    end
+
+    it 'uses the latest same-topic human decision for a veto' do
+      earlier = report(index: 2, success: false)
+      later = report(index: 5)
+      unrelated = report(index: 9, matched: false, success: false)
+      expect(described_class.reported_benefit(reports: [later, unrelated, earlier])[:declined]).to be(false)
+      expect(described_class.reported_benefit(reports: [earlier, report(index: 8, matched: false)])[:declined]).to be(true)
+    end
+
+    it 'discards invalid input and rejects oversized histories' do
+      invalid = [nil, {}, report(index: 0, success: 1), report(index: 1, matched: 'yes'), report(index: 128),
+                 report(index: 2).merge(id: 'not-a-receipt'), report(index: 3).merge(text: 'private')]
+      expect(described_class.reported_benefit(reports: invalid)[:reports]).to eq(0)
+      expect(described_class.reported_benefit(reports: [report(index: 1)] * 129)[:reports]).to eq(0)
+    end
+  end
+
   describe 'VALID_STATUSES' do
     it 'includes active, observing, and dampened' do
       expect(described_class::VALID_STATUSES).to contain_exactly('active', 'observing', 'dampened')
