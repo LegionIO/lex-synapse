@@ -1,19 +1,34 @@
 # frozen_string_literal: true
 
-require_relative '../data/models/synapse'
-require_relative '../data/models/synapse_mutation'
-require_relative '../data/models/synapse_signal'
+require 'legion/extensions/synapse/data/models/synapse'
+require 'legion/extensions/synapse/data/models/synapse_mutation'
+require 'legion/extensions/synapse/data/models/synapse_signal'
+require 'legion/extensions/synapse/helpers/reporting_tools'
 
 module Legion
   module Extensions
     module Synapse
       module Runners
         module Report
+          extend Legion::Extensions::Synapse::Helpers::ReportingTools
+
+          # The standalone client can load before the optional host DSL.
+          if Legion::Extensions.const_defined?(:Definitions, false)
+            extend Legion::Extensions::Definitions
+
+            definition :report,
+                       desc: 'Summarize routing confidence and downstream outcomes for one synapse.',
+                       remote_invocable: true, mcp_exposed: true, idempotent: true,
+                       inputs: { type: 'object', properties: { synapse_id: { type: 'integer' } }, required: ['synapse_id'] },
+                       outputs: { success: { type: :boolean }, synapse_id: { type: :integer }, confidence: { type: :number },
+                                  status: { type: :string }, signals_24h: { type: :integer }, success_rate: { type: :number } }
+          end
+
           def report(synapse_id:, **)
-            Data::Model.define_synapse_model
-            Data::Model.define_synapse_mutation_model
-            Data::Model.define_synapse_signal_model
-            synapse = Data::Model::Synapse[synapse_id]
+            Legion::Extensions::Synapse::Data::Model.define_synapse_model
+            Legion::Extensions::Synapse::Data::Model.define_synapse_mutation_model
+            Legion::Extensions::Synapse::Data::Model.define_synapse_signal_model
+            synapse = Legion::Extensions::Synapse::Data::Model::Synapse[synapse_id]
             return { success: false, error: 'synapse not found' } unless synapse
 
             signals = synapse.signals_dataset

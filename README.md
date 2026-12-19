@@ -77,10 +77,25 @@ topic and a boolean `success` reported by the human. The caller joins reports
 to verified work and supersedes corrected grades before scoring.
 
 An empty history scores 0.5. Each direct report adds one vote to a symmetric
-Beta(1, 1) prior. All other topics together supply less than one vote. The
-latest direct negative report also sets `declined`, so an approach that the
-person rejected cannot win on popularity alone. This calculation neither
-publishes events nor changes routing confidence, autonomy or permissions.
+Beta(1, 1) prior. All other topics together supply less than one vote.
+The latest direct human decision across the full validated history controls
+`declined`. A shorter scoring window cannot hide a direct rejection.
+
+Configure the scoring policy under `extensions.synapse.confidence`.
+
+| Setting | Default | Effect |
+| --- | ---: | --- |
+| `max_report_history` | 128 | Score the newest 1 to 128 distinct valid receipts after ordering and deduplication. |
+| `related_topic_weight` | 1.0 | Multiply the contribution from other topics by a number from 0 to 1. Zero excludes their votes. |
+
+Invalid settings use the corresponding defaults. The input contract still
+accepts at most 128 rows and validates original order indices from 0 to 127.
+For example, with a window of two, valid reports at positions 104 and 127
+can both count. Oversized input is rejected before scoring.
+
+The learning layer calls this helper locally. It has no runner, HTTP route,
+subscription or tool. It publishes no events and leaves task-routing
+confidence, autonomy and permissions unchanged.
 
 ### Pain Signals
 
@@ -178,12 +193,48 @@ Five tables: `synapses` (core routing + confidence + status + blast_radius), `sy
 
 ## Transport
 
-- **Exchange**: `synapse` (inherits from `Legion::Transport::Exchanges::Task`)
-- **Queues**: `synapse.evaluate`, `synapse.pain`
-- **Routing keys**: `synapse.evaluate`, `task.failed`
+Hosted Synapse declares both data and transport requirements. The host owns
+the periodic actors, evaluation and pain subscriptions, and generated
+subscriptions for the remaining job runners. The standalone scoring helper
+and client do not start a scheduler or require a running broker.
+
+| Producer | Exchange | Example routing key | Queue |
+| --- | --- | --- | --- |
+| Remote API or generated runner message | `lex.synapse` | `lex.synapse.runners.report.report` | `synapse.report` |
+| Tasker or Scheduler with default catalog entries | `synapse` | `synapse.report.report` | `synapse.report` |
+| Direct evaluation trigger | `task` | `synapse.evaluate` | `synapse.evaluate` |
+| Task failure trigger | `task` | `task.failed` | `synapse.pain` |
+
+Each job targets one queue. Use one address per publication. Earlier hosts
+can still deliver evaluation and pain keys on `task`, or `task.failed` on
+`lex.synapse.task`. These aliases use the same consumers. In-process topic
+routing requires `legion-transport` 1.4.32 or later.
+
+Fleet or Tasker
+jobs need the extension, runner and function registered in the host catalog.
+A remote job carries the function and its keyword arguments, for example
+`{ function: 'report', args: { synapse_id: 42 } }`. The existing maintenance
+timers retain their own triggers. Operators can still choose local dispatch
+through the host's runner settings.
+
+### LLM tools
+
+Tool discovery is opt-in. The reporting runners expose three deferred,
+read-only operations through the host registry.
+
+| Tool | Purpose |
+| --- | --- |
+| `legion-synapse-report-report` | Inspect a synapse's confidence and delivery counts by `synapse_id`. |
+| `legion-synapse-gaia_report-gaia_summary` | Summarize routing health and blast radius. |
+| `legion-synapse-gaia_report-gaia_reflection` | Include recent mutation counts by type and trigger. |
+
+These reports exclude rule bodies and individual human assessments. Routing
+changes, proposal execution and knowledge publication remain separate from
+LLM tool discovery.
 
 ## Dependencies
 
+- `legion-transport` >= 1.4.32
 - `lex-conditioner` >= 0.3.0
 - `lex-transformer` >= 0.3.0
 - Ruby >= 3.4

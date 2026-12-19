@@ -9,6 +9,15 @@ module Legion
       module Settings
         extend Legion::Settings::Helper
 
+        # Self and Learning supply a bounded history with original order
+        # indices. A smaller scoring window must not change that wire format.
+        REPORT_CAPACITY = 128
+
+        CONFIDENCE = {
+          max_report_history:   REPORT_CAPACITY,
+          related_topic_weight: 1.0
+        }.freeze
+
         PROPOSALS = {
           enabled:                 true,
           reactive:                true,
@@ -37,16 +46,30 @@ module Legion
           challenger_incorrect_adjustment: -0.08
         }.freeze
 
-        def self.segments = [:synapse]
+        def self.segments(**) = [:synapse]
 
         def self.section(name:, **)
           defaults = Legion::Extensions::Synapse.default_settings.fetch(name)
-          defaults.merge(settings.fetch(name, {}))
+          configured = settings[name]
+          return defaults unless configured.is_a?(Hash)
+          return defaults.merge(configured) unless name == :confidence
+
+          values = defaults.merge(configured)
+          limit = values[:max_report_history]
+          weight = values[:related_topic_weight]
+          values[:max_report_history] = defaults[:max_report_history] unless limit.is_a?(Integer) && limit.between?(1, REPORT_CAPACITY)
+          valid_weight = weight.is_a?(Numeric) && weight.real? && weight.finite? && weight.between?(0, 1)
+          values[:related_topic_weight] = defaults[:related_topic_weight] unless valid_weight
+          values
         end
       end
 
-      def self.default_settings
-        { proposals: Settings::PROPOSALS.dup, challenge: Settings::CHALLENGE.dup }
+      def self.default_settings(**)
+        {
+          confidence: Legion::Extensions::Synapse::Settings::CONFIDENCE.dup,
+          proposals:  Legion::Extensions::Synapse::Settings::PROPOSALS.dup,
+          challenge:  Legion::Extensions::Synapse::Settings::CHALLENGE.dup
+        }
       end
     end
   end

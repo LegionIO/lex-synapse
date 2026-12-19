@@ -2,6 +2,8 @@
 
 require 'spec_helper'
 require 'open3'
+require 'legion/extensions/synapse'
+require 'legion/extensions/synapse/transport'
 
 require 'legion/extensions/synapse/actors/evaluate'
 require 'legion/extensions/synapse/actors/pain'
@@ -13,6 +15,26 @@ require 'legion/extensions/synapse/actors/challenge'
 require 'legion/extensions/synapse/actors/blast_radius'
 
 RSpec.describe 'Synapse Actors' do
+  it 'keeps one queue per subscription without turning a periodic runner into a second job' do
+    subscriptions = Legion::Extensions::Synapse::Runners.constants(false).filter_map do |name|
+      if Legion::Extensions::Synapse::Actor.const_defined?(name, false)
+        actor = Legion::Extensions::Synapse::Actor.const_get(name, false)
+        next if actor < Legion::Extensions::Actors::Every
+      end
+
+      name.to_s.gsub(/([a-z])([A-Z])/, '\1_\2').downcase
+    end
+    expect(subscriptions).to include('evaluate', 'pain', 'report', 'gaia_report')
+    bindings = Legion::Extensions::Synapse::Transport.e_to_q
+    expect(bindings.map { |row| row[:to] }.uniq).to match_array(subscriptions)
+    subscriptions.each do |runner|
+      expect(bindings).to include(
+        { from: 'synapse', to: runner, routing_key: "lex.synapse.runners.#{runner}.#" },
+        { from: 'catalog', to: runner, routing_key: "synapse.#{runner}.#" }
+      )
+    end
+  end
+
   describe Legion::Extensions::Synapse::Actor::Evaluate do
     let(:actor) { described_class.allocate }
 

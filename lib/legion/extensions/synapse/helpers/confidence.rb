@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/synapse/settings'
+
 module Legion
   module Extensions
     module Synapse
@@ -10,7 +12,6 @@ module Legion
           VALID_ORIGINS = %w[explicit emergent seeded].freeze
           VALID_OUTCOMES = %w[success failed].freeze
           REPORT_FLAGS = [true, false].freeze
-          MAX_REPORT_HISTORY = 128
 
           STARTING_SCORES = { explicit: 0.7, emergent: 0.3, seeded: 0.5 }.freeze
           ADJUSTMENTS = {
@@ -34,13 +35,17 @@ module Legion
             # this estimate. A related topic contributes less than one vote in
             # aggregate and cannot override a direct rejection on this topic.
             def reported_benefit(reports:, **)
-              rows = benefit_reports(reports)
+              policy = Legion::Extensions::Synapse::Settings.section(name: :confidence)
+              history = benefit_reports(reports)
+              # A recent run of other topics cannot erase a direct rejection.
+              latest = history.reverse_each.find { |row| row[:matched] }
+              rows = history.last(policy[:max_report_history])
               same, other = rows.partition { |row| row[:matched] }
-              transfer = 1.0 / (1 + other.size)
+              transfer = policy[:related_topic_weight].to_f / (1 + other.size)
               successes = same.count { |row| row[:success] } + (transfer * other.count { |row| row[:success] })
               estimate = (1.0 + successes) / (2.0 + same.size + (transfer * other.size))
               { estimate: estimate.round(6), reports: rows.size, same_topic: same.size,
-                helpful: rows.count { |row| row[:success] }, declined: same.last&.fetch(:success) == false }
+                helpful: rows.count { |row| row[:success] }, declined: latest&.fetch(:success) == false }
             end
 
             def starting_score(origin)
@@ -96,11 +101,12 @@ module Legion
             private
 
             def benefit_reports(reports)
-              return [] unless reports.is_a?(Array) && reports.size <= MAX_REPORT_HISTORY
+              capacity = Legion::Extensions::Synapse::Settings::REPORT_CAPACITY
+              return [] unless reports.is_a?(Array) && reports.size <= capacity
 
               rows = reports.select do |row|
-                row.is_a?(Hash) && row.size == 4 && row[:id].is_a?(String) && row[:id].ascii_only? &&
-                  row[:id].match?(/\A[0-9a-f]{64}\z/) && row[:order].is_a?(Integer) && row[:order].between?(0, MAX_REPORT_HISTORY - 1) &&
+                row.is_a?(Hash) && row.size == 4 && row[:id].is_a?(String) && row[:id].bytesize == 64 && row[:id].ascii_only? &&
+                  row[:id].match?(/\A[0-9a-f]{64}\z/) && row[:order].is_a?(Integer) && row[:order].between?(0, capacity - 1) &&
                   REPORT_FLAGS.include?(row[:success]) && REPORT_FLAGS.include?(row[:matched])
               end
               rows.sort_by { |row| row[:order] }.uniq { |row| row[:id] }

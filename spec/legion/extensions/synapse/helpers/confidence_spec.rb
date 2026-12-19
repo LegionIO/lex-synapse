@@ -37,6 +37,66 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::Confidence do
       expect(described_class.reported_benefit(reports: [earlier, report(index: 8, matched: false)])[:declined]).to be(true)
     end
 
+    context 'with native extension settings' do
+      let(:policy) { {} }
+
+      around do |example|
+        previous = Legion::Settings[:extensions]
+        Legion::Settings.loader.settings[:extensions] = { synapse: { confidence: policy } }
+        example.run
+      ensure
+        Legion::Settings.loader.settings[:extensions] = previous
+      end
+
+      it 'scores the latest distinct reports while keeping their original history indices' do
+        policy[:max_report_history] = 2
+        first = report(index: 2, success: false)
+        second = report(index: 100)
+        third = report(index: 127)
+        rows = [third, first, second, third.dup]
+        expect(described_class.reported_benefit(reports: rows)).to eq(
+          estimate: 0.75, reports: 2, same_topic: 2, helpful: 2, declined: false
+        )
+        expect(rows.map { |row| row[:order] }).to eq([127, 2, 100, 127])
+      end
+
+      it 'retains a direct rejection outside a narrow window until a direct approval supersedes it' do
+        policy[:max_report_history] = 1
+        negative = report(index: 1, success: false)
+        related = report(index: 124, matched: false)
+        recent = report(index: 127)
+        expect(described_class.reported_benefit(reports: [related, negative])).to include(reports: 1, same_topic: 0, declined: true)
+        expect(described_class.reported_benefit(reports: [related, negative, recent])).to include(reports: 1, same_topic: 1, declined: false)
+      end
+
+      it 'honors zero and fractional transfer weight independently of direct reports' do
+        other = report(index: 10, matched: false)
+        policy[:related_topic_weight] = 0
+        expect(described_class.reported_benefit(reports: [other])[:estimate]).to eq(0.5)
+        expect(described_class.reported_benefit(reports: [other, report(index: 111)])[:estimate]).to eq(0.666667)
+        policy[:related_topic_weight] = 0.5
+        expect(described_class.reported_benefit(reports: [other])[:estimate]).to eq(0.555556)
+      end
+
+      it 'retains the input safety bound and the default scoring policy for invalid settings' do
+        policy[:max_report_history] = 129
+        policy[:related_topic_weight] = Float::INFINITY
+        expect(described_class.reported_benefit(reports: Array.new(129) { |i| report(index: i) })[:reports]).to eq(0)
+        policy[:max_report_history] = -1
+        expect(described_class.reported_benefit(reports: [report(index: 1, matched: false)])[:estimate]).to eq(0.6)
+        policy[:max_report_history] = 0
+        policy[:related_topic_weight] = -0.1
+        expect(described_class.reported_benefit(reports: [report(index: 127)])[:reports]).to eq(1)
+      end
+
+      it 'does not publish routing events or accept policy overrides from an invocation' do
+        expect(Legion::Events).not_to receive(:emit)
+        rows = [report(index: 0), report(index: 1, matched: false)]
+        result = described_class.reported_benefit(reports: rows, max_report_history: 1, related_topic_weight: 0)
+        expect(result).to include(estimate: 0.714286, reports: 2)
+      end
+    end
+
     it 'discards invalid input and rejects oversized histories' do
       invalid = [nil, {}, report(index: 0, success: 1), report(index: 1, matched: 'yes'), report(index: 128),
                  report(index: 2).merge(id: 'not-a-receipt'), report(index: 3).merge(text: 'private')]

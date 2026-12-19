@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require_relative '../../../../../lib/legion/extensions/synapse/runners/report'
+require 'legion/extensions/synapse/client'
 
 RSpec.describe Legion::Extensions::Synapse::Runners::Report do
   subject(:reporter) { Object.new.extend(described_class) }
@@ -24,6 +24,15 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Report do
   end
 
   describe '#report' do
+    it 'keeps rule bodies and private human feedback out of tool results' do
+      synapse.update(attention: 'private rule', transform: 'private template')
+      client = Legion::Extensions::Synapse::Client.new
+      private_input = { reports: [{ id: 'private report' }], identity: 'private subject' }
+      results = [client.report(synapse_id: synapse.id, **private_input), client.gaia_summary(**private_input), client.gaia_reflection(**private_input)]
+      expect(results).to all(include(success: true))
+      expect(Legion::JSON.dump(results)).not_to include('private')
+    end
+
     context 'with nonexistent synapse' do
       it 'returns error' do
         result = reporter.report(synapse_id: 99_999)

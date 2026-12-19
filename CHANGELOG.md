@@ -3,6 +3,14 @@
 ## [0.4.41] - 2026-12-18
 ### Added
 - `Legion::Extensions::Synapse::Helpers::Confidence.reported_benefit` scores distinct, attributed human assessments of verified work. Feedback from other topics has bounded influence and the latest direct rejection vetoes the approach for the current topic.
+- Configure the recent scoring window and related-topic weight under `extensions.synapse.confidence`. Keep the latest direct decision across the full validated history.
+- Expose the routing report, health summary and recent mutation summary as deferred, read-only tools. Private feedback scoring remains local.
+
+### Changed
+- Require `legion-transport` 1.4.32 or newer for in-process topic routing. Retain existing evaluation and pain bindings on their original exchanges.
+
+### Fixed
+- Restore hosted transport and remote job subscriptions. Route remote API and default Tasker and Scheduler addresses to the same runner queues while preserving the existing periodic actors.
 
 ## [0.4.40] - 2026-11-22
 ### Fixed

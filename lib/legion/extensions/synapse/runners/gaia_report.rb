@@ -1,18 +1,37 @@
 # frozen_string_literal: true
 
-require_relative '../data/models/synapse'
-require_relative '../data/models/synapse_mutation'
-require_relative '../data/models/synapse_signal'
-require_relative '../helpers/confidence'
+require 'legion/extensions/synapse/data/models/synapse'
+require 'legion/extensions/synapse/data/models/synapse_mutation'
+require 'legion/extensions/synapse/data/models/synapse_signal'
+require 'legion/extensions/synapse/helpers/confidence'
+require 'legion/extensions/synapse/helpers/reporting_tools'
 
 module Legion
   module Extensions
     module Synapse
       module Runners
         module GaiaReport
+          extend Legion::Extensions::Synapse::Helpers::ReportingTools
+
+          # These aggregate reports work without the optional host tool DSL.
+          if Legion::Extensions.const_defined?(:Definitions, false)
+            extend Legion::Extensions::Definitions
+
+            definition :gaia_summary,
+                       desc: 'Summarize routing health, confidence and blast radius across synapses.',
+                       remote_invocable: true, mcp_exposed: true, idempotent: true,
+                       inputs: {},
+                       outputs: { success: { type: :boolean }, total_synapses: { type: :integer }, health_score: { type: :number } }
+            definition :gaia_reflection,
+                       desc: 'Summarize routing health and group recent mutation counts by type and trigger.',
+                       remote_invocable: true, mcp_exposed: true, idempotent: true,
+                       inputs: {},
+                       outputs: { success: { type: :boolean }, summary: { type: :object }, mutations_1h: { type: :integer } }
+          end
+
           def gaia_summary(**)
-            Data::Model.define_synapse_model
-            synapses = Data::Model::Synapse.all
+            Legion::Extensions::Synapse::Data::Model.define_synapse_model
+            synapses = Legion::Extensions::Synapse::Data::Model::Synapse.all
             active = synapses.select { |s| s.status == 'active' }
             dampened = synapses.select { |s| s.status == 'dampened' }
             observing = synapses.select { |s| s.status == 'observing' }
@@ -35,9 +54,9 @@ module Legion
           end
 
           def gaia_reflection(**)
-            Data::Model.define_synapse_mutation_model
+            Legion::Extensions::Synapse::Data::Model.define_synapse_mutation_model
             summary = gaia_summary
-            recent_mutations = Data::Model::SynapseMutation
+            recent_mutations = Legion::Extensions::Synapse::Data::Model::SynapseMutation
                                .where { created_at >= Time.now - 3600 }
                                .all
 
@@ -72,7 +91,7 @@ module Legion
             dist['unknown'] = 0
 
             synapses.each do |s|
-              tier = s.respond_to?(:blast_radius) && s.blast_radius ? s.blast_radius.upcase : 'unknown'
+              tier = s.blast_radius ? s.blast_radius.upcase : 'unknown'
               if dist.key?(tier)
                 dist[tier] += 1
               else
