@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
-require 'legion/extensions/synapse/data/models/synapse'
-require 'legion/extensions/synapse/data/models/synapse_signal'
+require 'legion/extensions/synapse/data'
 require 'legion/extensions/synapse/helpers/confidence'
 
 module Legion
@@ -9,6 +8,9 @@ module Legion
     module Synapse
       module Actor
         class Decay < Legion::Extensions::Actors::Every
+          include Legion::Data::Helper
+          include Legion::Settings::Helper
+
           def runner_class = self.class
           def time = 3600
           def use_runner? = false
@@ -16,18 +18,12 @@ module Legion
           def generate_task? = false
 
           def action(now: Time.now, **)
-            return { status: :skipped, reason: :no_data } unless defined?(Legion::Data)
+            return { status: :skipped, reason: :no_data } unless data_connected?
 
-            Legion::Extensions::Synapse::Data::Model.define_synapse_model
-            Legion::Extensions::Synapse::Data::Model.define_synapse_signal_model
-            unless defined?(Legion::Extensions::Synapse::Data::Model::Synapse) &&
-                   defined?(Legion::Extensions::Synapse::Data::Model::SynapseSignal)
-              return { status: :skipped, reason: :no_data }
-            end
-
-            model = Legion::Extensions::Synapse::Data::Model::Synapse
-            signals = Legion::Extensions::Synapse::Data::Model::SynapseSignal
-            rate = Legion::Extensions::Synapse::Settings.section(name: :confidence)[:decay_rate]
+            model = Legion::Data::Model::Synapse::Synapse
+            signals = Legion::Data::Model::Synapse::SynapseSignal
+            rate = settings[:confidence][:decay_rate]
+            Legion::Extensions::Synapse::Helpers::Confidence.validate_score!(name: :decay_rate, value: rate)
             decayed = 0
             model.where(status: 'active').each do |synapse|
               last_signal = signals.where(synapse_id: synapse.id).order(Sequel.desc(:created_at)).first&.created_at

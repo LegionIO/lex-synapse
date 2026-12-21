@@ -1,13 +1,16 @@
 # frozen_string_literal: true
 
-require_relative '../data/models/synapse'
-require_relative '../data/models/synapse_proposal'
+require 'legion/logging/helper'
+require 'legion/extensions/synapse/data'
 
 module Legion
   module Extensions
     module Synapse
       module Runners
         module BlastRadius
+          include Legion::Data::Helper
+          include Legion::Logging::Helper
+
           TIER_CRITICAL = 'CRITICAL'
           TIER_HIGH     = 'HIGH'
           TIER_MED      = 'MED'
@@ -21,10 +24,9 @@ module Legion
           }.freeze
 
           def compute(**)
-            Data::Model.define_synapse_model
-            return { success: false, error: 'data unavailable' } unless data_available?
+            return { success: false, error: 'data unavailable' } unless data_connected?
 
-            synapses = Data::Model::Synapse.where(status: 'active').all
+            synapses = Legion::Data::Model::Synapse::Synapse.where(status: 'active').all
             return { success: true, updated: 0, skipped: 0 } if synapses.empty?
 
             graph = build_graph(synapses)
@@ -46,17 +48,16 @@ module Legion
                 blast_radius_updated_at: Time.now
               )
               updated += 1
-            rescue StandardError => e
-              log.warn("blast_radius update failed for synapse #{synapse.id}: #{e.message}")
+            rescue Sequel::DatabaseError => e
+              handle_exception(e, level: :warn, operation: :update_blast_radius, synapse_id: synapse.id)
               skipped += 1
             end
 
             { success: true, updated: updated, skipped: skipped }
           end
 
-          def blast_tier(synapse_id:)
-            Data::Model.define_synapse_model
-            synapse = Data::Model::Synapse[synapse_id]
+          def blast_tier(synapse_id:, **)
+            synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
             return nil unless synapse
 
             synapse.blast_radius
@@ -73,10 +74,6 @@ module Legion
 
           private
 
-          def data_available?
-            defined?(Legion::Data) && Legion::Settings.dig(:data, :connected)
-          end
-
           def build_graph(synapses)
             graph = Hash.new { |h, k| h[k] = [] }
             synapses.each do |s|
@@ -88,7 +85,7 @@ module Legion
           end
 
           def bfs_reachable(synapse_id, graph)
-            synapse = Data::Model::Synapse[synapse_id]
+            synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
             return [0, 0] unless synapse&.source_function_id && synapse.target_function_id
 
             start = synapse.source_function_id
@@ -126,10 +123,6 @@ module Legion
             else
               TIER_LOW
             end
-          end
-
-          def log_warn(message)
-            log.warn(message)
           end
         end
       end

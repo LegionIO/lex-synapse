@@ -59,9 +59,24 @@ Each synapse has a confidence score between 0 and 1. The default permission thre
 | 0.6 <= confidence < 0.8 | TRANSFORM | Can filter + transform within defined schemas |
 | 0.8 <= confidence <= 1.0 | AUTONOMOUS | Generates proposals for self-modification |
 
-Configure the routing policy under `extensions.synapse.confidence`. Partial overrides
-retain the other defaults. Numbers must be finite. Invalid values fall back to their
-defaults, and invalid autonomy thresholds restore the entire default ordering.
+Configure the routing policy under `extensions.synapse.confidence`. The settings
+loader fills missing keys at startup and reload. Explicit zero and false values
+survive. An invalid score, adjustment, weight or threshold raises `ArgumentError`
+when used. The message identifies the setting to correct.
+
+For standalone scoring, require the helper directly. Version 0.4.41 uses keyword
+arguments for the confidence methods. These calculations need no database or broker.
+
+```ruby
+require 'legion/extensions/synapse/helpers/confidence'
+
+scoring = Legion::Extensions::Synapse::Helpers::Confidence
+score = scoring.starting_score(origin: :explicit)
+score = scoring.adjust(confidence: score, event: :success)
+score = scoring.decay(confidence: score, hours: 1)
+scoring.autonomy_mode(confidence: score) # => :transform
+scoring.can_self_modify?(confidence: score) # => false
+```
 
 | Setting | Default | Effect |
 | --- | --- | --- |
@@ -102,8 +117,8 @@ Configure the scoring policy under `extensions.synapse.confidence`.
 | `max_report_history` | 128 | Score the newest 1 to 128 distinct valid receipts after ordering and deduplication. |
 | `related_topic_weight` | 1.0 | Multiply the contribution from other topics by a number from 0 to 1. Zero excludes their votes. |
 
-Invalid settings use the corresponding defaults. The input contract still
-accepts at most 128 rows and validates original order indices from 0 to 127.
+The input contract accepts at most 128 rows and validates original order
+indices from 0 to 127.
 For example, with a window of two, valid reports at positions 104 and 127
 can both count. Oversized input is rejected before scoring.
 
@@ -127,7 +142,8 @@ Downstream task failures propagate backward through the chain:
 ## Runners
 
 ### Evaluate
-Runner: `evaluate(synapse_id:, payload: {}, conditioner_client: nil, transformer_client: nil, **)`. Client: `evaluate(synapse_id:, payload: {})`.
+The runner accepts `evaluate(synapse_id:, payload: {}, conditioner_client: nil, transformer_client: nil, **)`.
+The client uses the clients supplied at construction unless explicitly overridden for a call.
 
 Main signal flow: load synapse → check autonomy → run attention (conditioner) → run transform (transformer) → record signal → adjust confidence → generate proposals if AUTONOMOUS.
 
@@ -157,12 +173,14 @@ Downstream failure handler. Task notifications must identify a correlated evalua
 Restores a mutation’s `before_state`. `to_version` identifies the mutation being undone, rather than a target live-state version; omit it to undo the current live version. New history sequence numbers always exceed every prior history version, even after rollback lowers the live version. Legacy duplicate versions return an ambiguity error without changing state; use the immutable `mutation_id` to select exactly one historical row. Specify only one selector. Reversion appends a history entry and preserves existing identifiers.
 
 ### Crystallize
-`crystallize(signal_pairs: [], threshold: 20)`
+`crystallize(signal_pairs: nil, threshold: 20, **)`
 
-Creates emergent synapses from supplied source/target pairs meeting the threshold. With no supplied pairs, no synapses are created.
+Creates emergent synapses for source and target pairs meeting the threshold.
+Omit `signal_pairs:` to sample completed tasks when the host task model is loaded.
+An explicit empty array skips discovery.
 
 ### Mutate
-`mutate(synapse_id:, mutation_type:, changes:, trigger:)`
+`mutate(synapse_id:, mutation_type:, changes:, trigger:, **)`
 
 Versioned self-modification. Records before/after state snapshots.
 
@@ -175,7 +193,7 @@ Aggregates stats: confidence, status, 24h signal count, success rate, last mutat
 `dream_replay(synapse_id: nil, **)` returns mutation-history metadata and a timeline. `dream_simulate(synapse_id:, mutation_type:, changes:, **)` changes a copy of the routing state and estimates confidence by assuming one success. Neither executes historical payloads or empirically validates a proposed change; routing state is unchanged.
 
 ### Propose / Challenge
-`propose_reactive(synapse:, payload:, signal_id:, attention_result:, transform_result:, transformer_client: nil)` generates proposals from evaluation evidence. `propose_proactive` analyzes stored signals. The client exposes `proposals(synapse_id:, status: nil)` and `review_proposal(proposal_id:, status:)` for review.
+`propose_reactive(synapse:, payload:, signal_id:, attention_result:, transform_result:, transformer_client: nil, **)` generates proposals from evaluation evidence. `propose_proactive` analyzes stored signals. The client exposes `proposals(synapse_id:, status: nil)` and `review_proposal(proposal_id:, status:)` for review.
 
 `challenge_proposal(proposal_id:, transformer_client: @transformer_client, **)` and `run_challenge_cycle(transformer_client: @transformer_client, **)` use the client's injected reviewer by default; runner defaults are nil. The cycle challenges pending/deferred proposals and automatically applies auto-accepted proposals. See required-review rules below. `apply_proposal(proposal_id:, **)` handles explicit approvals or auto-acceptance; `resolve_challenge_outcomes(proposal_id:)` scores observed challenger outcomes. Query methods are `pending_challenges`, `challenges(proposal_id:)`, and `challenger_stats`.
 
@@ -203,7 +221,17 @@ synapse = Legion::Extensions::Synapse::Helpers::RelationshipWrapper.wrap(relatio
 
 ## Data Model
 
-Five tables: `synapses` (core routing + confidence + status + blast_radius), `synapse_mutations` (versioned history), `synapse_signals` (per-signal outcomes), `synapse_proposals` (proposal lifecycle), `synapse_challenges` (per-challenge verdicts).
+Synapse owns its migrations and the five models under `Legion::Data::Model::Synapse`.
+The host loads them after migration. Standalone clients load each model on first use
+against the initialized Sequel connection.
+
+| Model | Table | Records |
+| --- | --- | --- |
+| `Synapse` | `synapses` | Routing rules, confidence, status and blast radius |
+| `SynapseMutation` | `synapse_mutations` | Versioned history |
+| `SynapseSignal` | `synapse_signals` | Evaluation and delivery outcomes |
+| `SynapseProposal` | `synapse_proposals` | Proposed changes and review status |
+| `SynapseChallenge` | `synapse_challenges` | Review verdicts |
 
 ## Transport
 
@@ -216,6 +244,8 @@ and client do not start a scheduler or require a running broker.
 | --- | --- | --- | --- |
 | Remote API or generated runner message | `lex.synapse` | `lex.synapse.runners.report.report` | `synapse.report` |
 | Tasker or Scheduler with default catalog entries | `synapse` | `synapse.report.report` | `synapse.report` |
+| Signal message | `task` | `synapse.signal` | `synapse.evaluate` |
+| Pain message | `task` | `synapse.pain` | `synapse.pain` |
 | Direct evaluation trigger | `task` | `synapse.evaluate` | `synapse.evaluate` |
 | Task failure trigger | `task` | `task.failed` | `synapse.pain` |
 
@@ -224,8 +254,7 @@ can still deliver evaluation and pain keys on `task`, or `task.failed` on
 `lex.synapse.task`. These aliases use the same consumers. In-process topic
 routing requires `legion-transport` 1.4.32 or later.
 
-Fleet or Tasker
-jobs need the extension, runner and function registered in the host catalog.
+Fleet or Tasker jobs need the extension, runner and function registered in the host catalog.
 A remote job carries the function and its keyword arguments, for example
 `{ function: 'report', args: { synapse_id: 42 } }`. The existing maintenance
 timers retain their own triggers. Operators can still choose local dispatch
@@ -248,6 +277,9 @@ LLM tool discovery.
 
 ## Dependencies
 
+- `legion-data` >= 1.4.17
+- `legion-settings` >= 1.4.5
+- `legion-logging` >= 1.5.0
 - `legion-transport` >= 1.4.32
 - `lex-conditioner` >= 0.3.0
 - `lex-transformer` >= 0.3.0
@@ -263,20 +295,24 @@ LLM tool discovery.
 
 ### Required proposal review
 
-The challenge cycle automatically applies auto-accepted proposals. HIGH/CRITICAL blast radius or impact at/above the configured threshold requires a completed LLM review before automatic acceptance/application. Missing reviewers, errors, malformed responses, and abstentions leave the proposal pending with `challenge_state: deferred`; the cycle reports a `deferred` count. The scheduled actor constructs a transformer client and requests a JSON verdict; standalone clients use their injected reviewer. New proposals have priority over due retries. Incomplete or unavailable reviews use persisted exponential backoff (300 seconds initially, capped at 3600) and expire after three attempts. Configure `review_retry_seconds`, `review_max_retry_seconds`, and `review_max_attempts` under `lex-synapse.challenge`. Explicit operator approval can still reopen an expired proposal. Lower-impact proposals retain conflict-based automatic decisions. Explicit operator approval remains a separate application path.
+The challenge cycle automatically applies auto-accepted proposals. HIGH/CRITICAL blast radius or impact at/above the configured threshold requires a completed LLM review before automatic acceptance/application. Missing reviewers, errors, malformed responses, and abstentions leave the proposal pending with `challenge_state: deferred`; the cycle reports a `deferred` count. The scheduled actor constructs a transformer client and requests a JSON verdict; standalone clients use their injected reviewer. New proposals have priority over due retries. Incomplete or unavailable reviews use persisted exponential backoff (300 seconds initially, capped at 3600) and expire after three attempts. Configure `review_retry_seconds`, `review_max_retry_seconds`, and `review_max_attempts` under `extensions.synapse.challenge`. Explicit operator approval can still reopen an expired proposal. Lower-impact proposals retain conflict-based automatic decisions. Explicit operator approval remains a separate application path.
 
 ### Idle decay timing
 
 Only active synapses with at least one complete hour since their most recent signal are eligible for idle decay. The actor applies `decay_rate ** elapsed_whole_hours` (default rate 0.998), measuring from the latest of creation time, last signal, and the persisted `last_decay_at` checkpoint. A recent signal resets the idle interval. Fractional hours remain for the next tick. A delayed tick or restart catches up the current idle interval; repeated ticks do not apply the same hours twice. Confidence is multiplied in SQL and the checkpoint advances in the same conditional update, without an explicit row lock. Changed checkpoints and newly arrived signals prevent stale ticks from writing. Existing rows receive the upgrade timestamp as their initial checkpoint so pre-upgrade idle hours are not charged twice.
 
-## License
-
-MIT
-
 ### Proposal and review settings
 
 Configure `extensions.synapse.proposals` and `extensions.synapse.challenge` using symbol keys through `Legion::Settings` (JSON configuration keys are normalized by the loader). Defaults are exposed by `Legion::Extensions::Synapse.default_settings`. Standalone clients use the same settings and defaults. Migrate the former top-level `lex-synapse` section to `extensions.synapse`; that legacy path is no longer read.
 
-Scheduled crystallization samples the latest 1000 completed child tasks from the shared `tasks` table and groups their parent/child function IDs. At least 20 sampled edges are required for an observing emergent synapse. Failed or pending children do not count. Existing function pairs are skipped on later cycles. Standalone callers may still supply `signal_pairs:` explicitly; an empty array disables collection for that call.
+The proposal timer reads `extensions.synapse.proposals.proactive_interval` in seconds
+at startup. Its default is 300. Set `extensions.synapse.proposals.max_per_run` to
+zero to suppress new proactive proposals while keeping reactive evaluation enabled.
+
+Scheduled crystallization samples the latest 1000 completed child tasks through `Legion::Data::Model::Task` and groups their parent/child function IDs. At least 20 sampled edges are required for an observing emergent synapse. Failed or pending children do not count. Existing function pairs are skipped on later cycles. Standalone callers may still supply `signal_pairs:` explicitly; an empty array disables collection for that call.
 
 Transform proposals resolve numeric target function IDs through the shared function/runner/extension catalog to registered tool input schemas. If no rich schema is registered, recorded keyword signatures supply property names and required arguments without inventing types. Standalone databases without the host catalog use an empty target schema.
+
+## License
+
+MIT

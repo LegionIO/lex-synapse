@@ -7,18 +7,18 @@ RSpec.describe Legion::Extensions::Synapse::Actor::Decay do
   let(:actor) { described_class.allocate }
   let(:now) { Time.local(2026, 11, 19, 12) }
   let(:synapse) do
-    Legion::Extensions::Synapse::Data::Model::Synapse.create(
+    Legion::Data::Model::Synapse::Synapse.create(
       confidence: 0.8, status: 'active', created_at: now - (5 * 3600)
     )
   end
 
   after do
-    Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: synapse.id).delete
+    Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).delete
     synapse.delete
   end
 
   it 'does not decay a synapse that received traffic within the last hour' do
-    Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(synapse_id: synapse.id, created_at: now - 1800)
+    Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id, created_at: now - 1800)
     expect(actor.action(now: now)).to eq(decayed: 0)
     expect(synapse.refresh.confidence).to eq(0.8)
     expect(synapse.last_decay_at).to be_nil
@@ -42,7 +42,7 @@ RSpec.describe Legion::Extensions::Synapse::Actor::Decay do
   end
 
   it 'preserves fractional idle time for the next tick' do
-    Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(synapse_id: synapse.id, created_at: now - 5400)
+    Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id, created_at: now - 5400)
     expect(actor.action(now: now)).to eq(decayed: 1)
     expect(synapse.refresh.confidence).to be_within(1e-10).of(0.8 * 0.998)
     expect(synapse.last_decay_at).to eq(now - 1800)
@@ -54,7 +54,7 @@ RSpec.describe Legion::Extensions::Synapse::Actor::Decay do
     synapse
     actor.action(now: now)
     confidence = synapse.refresh.confidence
-    Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(synapse_id: synapse.id, created_at: now + 1800)
+    Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id, created_at: now + 1800)
     expect(actor.action(now: now + 3600)).to eq(decayed: 0)
     expect(actor.action(now: now + 5400)).to eq(decayed: 1)
     expect(synapse.refresh.confidence).to be_within(1e-10).of(confidence * 0.998)
@@ -76,10 +76,10 @@ RSpec.describe Legion::Extensions::Synapse::Actor::Decay do
 
   it 'applies decay to the latest confidence instead of overwriting a concurrent evaluation' do
     synapse
-    model = Legion::Extensions::Synapse::Data::Model::Synapse
+    model = Legion::Data::Model::Synapse::Synapse
     allow(model).to receive(:where).and_call_original
     allow(model).to receive(:where).with(id: synapse.id, status: 'active', last_decay_at: nil).and_wrap_original do |method, **conditions|
-      model.db[:synapses].where(id: synapse.id).update(confidence: 0.9)
+      model.where(id: synapse.id).update(confidence: 0.9)
       method.call(**conditions)
     end
 
@@ -89,10 +89,10 @@ RSpec.describe Legion::Extensions::Synapse::Actor::Decay do
 
   it 'does not repeat a competing tick that moved the checkpoint after the read' do
     synapse
-    model = Legion::Extensions::Synapse::Data::Model::Synapse
+    model = Legion::Data::Model::Synapse::Synapse
     allow(model).to receive(:where).and_call_original
     allow(model).to receive(:where).with(id: synapse.id, status: 'active', last_decay_at: nil).and_wrap_original do |method, **conditions|
-      model.db[:synapses].where(id: synapse.id).update(confidence: 0.8 * (0.998**5), last_decay_at: now)
+      model.where(id: synapse.id).update(confidence: 0.8 * (0.998**5), last_decay_at: now)
       method.call(**conditions)
     end
 
@@ -103,10 +103,10 @@ RSpec.describe Legion::Extensions::Synapse::Actor::Decay do
 
   it 'skips decay when traffic arrives after reading the idle window' do
     synapse
-    model = Legion::Extensions::Synapse::Data::Model::Synapse
+    model = Legion::Data::Model::Synapse::Synapse
     allow(model).to receive(:where).and_call_original
     allow(model).to receive(:where).with(id: synapse.id, status: 'active', last_decay_at: nil).and_wrap_original do |method, **conditions|
-      Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(synapse_id: synapse.id, created_at: now)
+      Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id, created_at: now)
       method.call(**conditions)
     end
 

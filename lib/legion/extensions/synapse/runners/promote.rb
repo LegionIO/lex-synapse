@@ -1,9 +1,8 @@
 # frozen_string_literal: true
 
 require 'digest'
-require 'legion/extensions/synapse/data/models/synapse'
+require 'legion/extensions/synapse/data'
 require 'legion/extensions/synapse/helpers/knowledge'
-require 'legion/extensions/synapse/data/models/synapse_mutation'
 
 module Legion
   module Extensions
@@ -16,10 +15,8 @@ module Legion
           STABILITY_HOURS = 24
 
           def promote(synapse_id: nil, apollo_client: nil, publish: true, **)
-            Data::Model.define_synapse_model
-            Data::Model.define_synapse_mutation_model
             candidates = if synapse_id
-                           s = Data::Model::Synapse[synapse_id]
+                           s = Legion::Data::Model::Synapse::Synapse[synapse_id]
                            s ? [s] : []
                          else
                            find_promotable
@@ -50,7 +47,7 @@ module Legion
           private
 
           def find_promotable
-            Data::Model::Synapse
+            Legion::Data::Model::Synapse::Synapse
               .where { confidence >= CONFIDENCE_THRESHOLD }
               .where(status: 'active')
               .all
@@ -63,7 +60,7 @@ module Legion
             cutoff = Time.now - (STABILITY_HOURS * 3600)
             return false if synapse.created_at > cutoff
 
-            synapse.mutations_dataset.where { created_at > cutoff }.none?
+            Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).where { created_at > cutoff }.none?
           end
 
           def build_knowledge_entry(synapse)

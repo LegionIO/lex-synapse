@@ -1,42 +1,37 @@
 # frozen_string_literal: true
 
-require_relative '../helpers/confidence'
-require_relative '../helpers/proposals'
-require_relative '../data/models/synapse'
-require_relative '../data/models/synapse_mutation'
-require_relative '../data/models/synapse_signal'
-require_relative 'propose'
+require 'legion/extensions/synapse/helpers/confidence'
+require 'legion/extensions/synapse/helpers/proposals'
+require 'legion/extensions/synapse/data'
+require 'legion/extensions/synapse/runners/propose'
 
 module Legion
   module Extensions
     module Synapse
       module Runners
         module Evaluate
-          include Propose
+          include Legion::Extensions::Synapse::Runners::Propose
 
           def evaluate(synapse_id:, payload: {}, conditioner_client: nil, transformer_client: nil, **)
-            Data::Model.define_synapse_model
-            Data::Model.define_synapse_signal_model
-            Data::Model.define_synapse_proposal_model
-            synapse = Data::Model::Synapse[synapse_id]
+            synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
             return { success: false, error: 'synapse not found' } unless synapse
-            return { success: false, error: 'synapse not active' } unless Helpers::Confidence::EVALUABLE_STATUSES.include?(synapse.status)
+            unless Legion::Extensions::Synapse::Helpers::Confidence::EVALUABLE_STATUSES.include?(synapse.status)
+              return { success: false, error: 'synapse not active' }
+            end
 
             # Keep one mode through attention and transformation. A settings
             # reload must not elevate an observation while it is in flight.
             initial_confidence = synapse.confidence
-            mode = Legion::Extensions::Synapse::Helpers::Confidence.autonomy_mode(initial_confidence)
+            mode = Legion::Extensions::Synapse::Helpers::Confidence.autonomy_mode(confidence: initial_confidence)
+            promotion_threshold = settings[:confidence][:autonomy_thresholds][:autonomous]
             start_time = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond)
 
             # Step 1: Attention check
             attention_result = check_attention(synapse, payload, mode, conditioner_client)
             # Unavailable execution is not evidence for confidence or proposal learning.
             if attention_result[:unavailable]
-              return {
-                success: mode == :observe, mode: mode, passed: attention_result[:passed],
-                transformed: false, result: payload, error: attention_result[:error],
-                latency_ms: ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - start_time
-              }
+              return unavailable_result(mode: mode, payload: payload, passed: attention_result[:passed], error: attention_result[:error],
+                                        start_time: start_time)
             end
 
             # Step 2: Transform (if attention passed and confidence allows)
@@ -46,15 +41,13 @@ module Legion
                                  { success: attention_result[:passed], result: payload }
                                end
 
-            elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - start_time
             if transform_result[:unavailable]
-              return {
-                success: false, mode: mode, passed: attention_result[:passed],
-                transformed: false, result: payload, error: transform_result[:error], latency_ms: elapsed
-              }
+              return unavailable_result(mode: mode, payload: payload, passed: attention_result[:passed], error: transform_result[:error],
+                                        start_time: start_time)
             end
 
             # Step 3: Record signal
+            elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - start_time
             signal_record = record_signal(synapse, attention_result[:observed_passed], transform_result[:success], elapsed,
                                           success_credit_pending: mode == :observe && transform_result[:success])
 
@@ -63,10 +56,11 @@ module Legion
                                                           mode: mode, attention_result: attention_result)
 
             # Step 5: Generate proposals if autonomous
-            promoted = new_confidence > initial_confidence && Legion::Extensions::Synapse::Helpers::Confidence.can_self_modify?(new_confidence)
+            promoted = new_confidence > initial_confidence && new_confidence >= promotion_threshold &&
+                       Legion::Extensions::Synapse::Helpers::Confidence.can_self_modify?(confidence: new_confidence)
             if (mode == :autonomous || promoted) && Legion::Extensions::Synapse::Helpers::Proposals.reactive?
               propose_reactive(
-                synapse: synapse, payload: payload, signal_id: signal_record&.id,
+                synapse: synapse, payload: payload, signal_id: signal_record.id,
                 attention_result: attention_result, transform_result: transform_result,
                 transformer_client: transformer_client
               )
@@ -85,6 +79,13 @@ module Legion
 
           private
 
+          def unavailable_result(mode:, payload:, passed:, error:, start_time:)
+            {
+              success: mode == :observe, mode: mode, passed: passed, transformed: false,
+              result: payload, error: error, latency_ms: ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - start_time
+            }
+          end
+
           def adjust_evaluation_confidence(synapse:, transform_result:, mode:, attention_result:)
             return synapse.confidence if mode == :observe || !attention_result[:passed]
             return synapse.confidence if transform_result[:validation_failure]
@@ -95,7 +96,7 @@ module Legion
 
           def check_attention(synapse, payload, mode, conditioner_client)
             return { passed: true, observed_passed: true } if synapse.attention.nil? || synapse.attention.empty?
-            return { passed: mode == :observe, unavailable: true, error: 'conditioner unavailable' } unless conditioner_client.respond_to?(:evaluate)
+            return { passed: mode == :observe, unavailable: true, error: 'conditioner unavailable' } unless conditioner_client
 
             result = conditioner_client.evaluate(conditions: Legion::JSON.load(synapse.attention), values: payload)
             # Preserve the measured verdict even when observe mode permits pass-through.
@@ -104,7 +105,7 @@ module Legion
 
           def run_transform(synapse, payload, transformer_client)
             return { success: true, result: payload } if synapse.transform.nil? || synapse.transform.empty?
-            return { success: false, result: payload, unavailable: true, error: 'transformer unavailable' } unless transformer_client.respond_to?(:transform)
+            return { success: false, result: payload, unavailable: true, error: 'transformer unavailable' } unless transformer_client
 
             transform_def = Legion::JSON.load(synapse.transform)
             result = transformer_client.transform(
@@ -123,7 +124,7 @@ module Legion
           end
 
           def record_signal(synapse, passed_attention, transform_success, latency_ms, success_credit_pending: false)
-            Data::Model::SynapseSignal.create(
+            Legion::Data::Model::Synapse::SynapseSignal.create(
               synapse_id:             synapse.id,
               passed_attention:       passed_attention,
               transform_success:      transform_success,
@@ -131,8 +132,6 @@ module Legion
               success_credit_pending: success_credit_pending
             )
           end
-
-          include Legion::Extensions::Helpers::Lex if defined?(Legion::Extensions::Helpers::Lex)
         end
       end
     end

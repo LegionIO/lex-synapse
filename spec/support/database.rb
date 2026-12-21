@@ -8,24 +8,7 @@ Sequel::Migrator.run(DB, File.expand_path('../../lib/legion/extensions/synapse/d
 
 Sequel::Model.db = DB
 
-unless defined?(Legion::Data)
-  module Legion
-    module Data; end
-  end
-end
-
-# Use the real settings loader; model startup must not redefine Settings.dig.
 Legion::Settings.load
 Legion::Settings.loader.settings[:data] = { connected: true }
 
-require_relative '../../lib/legion/extensions/synapse/data/models/synapse'
-require_relative '../../lib/legion/extensions/synapse/data/models/synapse_mutation'
-require_relative '../../lib/legion/extensions/synapse/data/models/synapse_signal'
-require_relative '../../lib/legion/extensions/synapse/data/models/synapse_proposal'
-require_relative '../../lib/legion/extensions/synapse/data/models/synapse_challenge'
-
-Legion::Extensions::Synapse::Data::Model.define_synapse_model
-Legion::Extensions::Synapse::Data::Model.define_synapse_mutation_model
-Legion::Extensions::Synapse::Data::Model.define_synapse_signal_model
-Legion::Extensions::Synapse::Data::Model.define_synapse_proposal_model
-Legion::Extensions::Synapse::Data::Model.define_synapse_challenge_model
+require 'legion/extensions/synapse/data'

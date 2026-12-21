@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
-require_relative '../data/models/synapse'
-require_relative 'confidence'
+require 'legion/extensions/synapse/data'
+require 'legion/extensions/synapse/helpers/confidence'
 
 module Legion
   module Extensions
@@ -10,11 +10,10 @@ module Legion
         module RelationshipWrapper
           class << self
             def wrap(relationship)
-              Data::Model.define_synapse_model
-              existing = Data::Model::Synapse.where(relationship_id: relationship[:id]).first
+              existing = Legion::Data::Model::Synapse::Synapse.where(relationship_id: relationship[:id]).first
               return existing if existing
 
-              Data::Model::Synapse.create(
+              Legion::Data::Model::Synapse::Synapse.create(
                 source_function_id: relationship[:trigger_function_id],
                 target_function_id: relationship[:function_id],
                 relationship_id:    relationship[:id],
@@ -22,14 +21,13 @@ module Legion
                 transform:          relationship[:transformation],
                 routing_strategy:   'direct',
                 origin:             'explicit',
-                confidence:         Confidence.starting_score(:explicit),
+                confidence:         Legion::Extensions::Synapse::Helpers::Confidence.starting_score(origin: :explicit),
                 status:             'active'
               )
             end
 
             def unwrap(synapse_id)
-              Data::Model.define_synapse_model
-              synapse = Data::Model::Synapse[synapse_id]
+              synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
               return { success: false, error: 'synapse not found' } unless synapse
               return { success: false, error: 'not a wrapped relationship' } unless synapse.relationship_id
 

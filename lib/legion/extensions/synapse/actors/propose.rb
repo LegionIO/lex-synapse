@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require_relative '../runners/propose'
+require 'legion/extensions/synapse/runners/propose'
 
 module Legion
   module Extensions
@@ -16,7 +16,12 @@ module Legion
           end
 
           def time
-            300
+            interval = settings[:proposals][:proactive_interval]
+            unless interval.is_a?(Numeric) && interval.real? && interval.finite? && interval.positive?
+              raise ArgumentError, 'extensions.synapse.proposals.proactive_interval must be positive'
+            end
+
+            interval
           end
 
           def use_runner?

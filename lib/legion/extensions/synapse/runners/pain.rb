@@ -1,8 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/synapse/helpers/confidence'
-require 'legion/extensions/synapse/data/models/synapse'
-require 'legion/extensions/synapse/data/models/synapse_signal'
+require 'legion/extensions/synapse/data'
 require 'legion/extensions/synapse/runners/revert'
 
 module Legion
@@ -15,9 +14,7 @@ module Legion
           CONSECUTIVE_FAILURE_THRESHOLD = 3
 
           def handle_pain(synapse_id:, task_id: nil, signal_id: nil, **)
-            Data::Model.define_synapse_model
-            Data::Model.define_synapse_signal_model
-            synapse = Data::Model::Synapse[synapse_id]
+            synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
             return { success: false, error: 'synapse not found' } unless synapse
 
             correlation = resolve_failure_signal(synapse: synapse, task_id: task_id, signal_id: signal_id)
@@ -48,7 +45,7 @@ module Legion
             end
 
             # Check if confidence dropped below autonomy threshold
-            new_mode = Helpers::Confidence.autonomy_mode(new_confidence)
+            new_mode = Legion::Extensions::Synapse::Helpers::Confidence.autonomy_mode(confidence: new_confidence)
             result[:mode] = new_mode
 
             # Dampen if failure rate is extreme
@@ -65,8 +62,8 @@ module Legion
           def resolve_failure_signal(synapse:, task_id:, signal_id:)
             return {} unless task_id || signal_id
 
-            dataset = synapse.signals_dataset
-            signals = (signal_id ? dataset.where(id: signal_id) : dataset.where(task_id: task_id)).limit(2).all
+            match = signal_id ? { id: signal_id } : { task_id: task_id }
+            signals = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).where(match).limit(2).all
             return { success: false, error: 'task requires one correlated evaluation signal' } unless signals.one?
 
             signal = signals.first
@@ -78,12 +75,12 @@ module Legion
           def record_failure(synapse:, task_id:, signal_id:)
             synapse.db.transaction do
               if signal_id
-                changed = Legion::Extensions::Synapse::Data::Model::SynapseSignal
+                changed = Legion::Data::Model::Synapse::SynapseSignal
                           .where(id: signal_id, synapse_id: synapse.id, task_id: task_id, downstream_outcome: nil)
                           .update(downstream_outcome: 'failed', success_credit_pending: false)
                 next if changed.zero?
               else
-                Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
+                Legion::Data::Model::Synapse::SynapseSignal.create(
                   synapse_id: synapse.id, passed_attention: true, transform_success: true, downstream_outcome: 'failed'
                 )
               end
@@ -92,25 +89,23 @@ module Legion
           end
 
           def count_consecutive_failures(synapse)
-            recent = synapse.signals_dataset
-                            .exclude(downstream_outcome: nil)
-                            .order(Sequel.desc(:id))
-                            .limit(CONSECUTIVE_FAILURE_THRESHOLD)
-                            .all
+            recent = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id)
+                                                                .exclude(downstream_outcome: nil)
+                                                                .order(Sequel.desc(:id))
+                                                                .limit(CONSECUTIVE_FAILURE_THRESHOLD)
+                                                                .all
             recent.take_while { |s| s.downstream_outcome == 'failed' }.size
           end
 
           def should_dampen_from_pain?(synapse)
             window_start = Time.now - 300
-            recent = synapse.signals_dataset
-                            .where(downstream_outcome: 'failed')
-                            .where { created_at >= window_start }
-                            .count
+            recent = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id)
+                                                                .where(downstream_outcome: 'failed')
+                                                                .where { created_at >= window_start }
+                                                                .count
             baseline_signals = [synapse.baseline_throughput * 5, 5].max
             recent > (baseline_signals * 2)
           end
-
-          include Legion::Extensions::Helpers::Lex if defined?(Legion::Extensions::Helpers::Lex)
         end
       end
     end

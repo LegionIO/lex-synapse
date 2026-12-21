@@ -4,25 +4,25 @@ require 'spec_helper'
 
 RSpec.describe 'SynapseChallenge model' do
   let(:synapse) do
-    Legion::Extensions::Synapse::Data::Model::Synapse.create(
+    Legion::Data::Model::Synapse::Synapse.create(
       routing_strategy: 'direct', confidence: 0.85, status: 'active',
       origin: 'explicit', version: 1
     )
   end
 
   let(:proposal) do
-    Legion::Extensions::Synapse::Data::Model::SynapseProposal.create(
+    Legion::Data::Model::Synapse::SynapseProposal.create(
       synapse_id: synapse.id, proposal_type: 'transform_mutation',
       trigger: 'proactive', status: 'pending'
     )
   end
 
-  let(:model) { Legion::Extensions::Synapse::Data::Model::SynapseChallenge }
+  let(:model) { Legion::Data::Model::Synapse::SynapseChallenge }
 
   after do
-    model.dataset.delete
-    Legion::Extensions::Synapse::Data::Model::SynapseProposal.dataset.delete
-    Legion::Extensions::Synapse::Data::Model::Synapse.dataset.delete
+    model.each(&:delete)
+    Legion::Data::Model::Synapse::SynapseProposal.each(&:delete)
+    Legion::Data::Model::Synapse::Synapse.each(&:delete)
   end
 
   it 'creates a challenge record' do

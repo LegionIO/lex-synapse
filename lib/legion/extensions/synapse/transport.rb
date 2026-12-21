@@ -26,6 +26,8 @@ module Legion
         def self.additional_e_to_q(**)
           [
             { from: Legion::Transport::Exchanges::Task, to: 'evaluate', routing_key: 'synapse.evaluate' },
+            { from: Legion::Transport::Exchanges::Task, to: 'evaluate', routing_key: 'synapse.signal' },
+            { from: Legion::Transport::Exchanges::Task, to: 'pain', routing_key: 'synapse.pain' },
             { from: Legion::Transport::Exchanges::Task, to: 'pain', routing_key: 'task.failed' },
             # The previous primary exchange inherited the shared task name.
             { from: Legion::Transport::Exchanges::Task, to: 'evaluate', routing_key: 'lex.synapse.runners.evaluate.#' },

@@ -41,11 +41,7 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::Confidence do
       let(:policy) { {} }
 
       around do |example|
-        previous = Legion::Settings[:extensions]
-        Legion::Settings.loader.settings[:extensions] = { synapse: { confidence: policy } }
-        example.run
-      ensure
-        Legion::Settings.loader.settings[:extensions] = previous
+        Legion::Settings.with_overlay(extensions: { synapse: { confidence: policy } }) { example.run }
       end
 
       it 'scores the latest distinct reports while keeping their original history indices' do
@@ -78,15 +74,21 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::Confidence do
         expect(described_class.reported_benefit(reports: [other])[:estimate]).to eq(0.555556)
       end
 
-      it 'retains the input safety bound and the default scoring policy for invalid settings' do
-        policy[:max_report_history] = 129
-        policy[:related_topic_weight] = Float::INFINITY
+      it 'rejects oversized, nonpositive and noninteger windows before scoring' do
+        [129, -1, 0, 1.2].each do |invalid|
+          policy[:max_report_history] = invalid
+          expect { described_class.reported_benefit(reports: [report(index: 127)]) }.to raise_error(ArgumentError, /max_report_history/)
+        end
+      end
+
+      it 'rejects invalid transfer weights while preserving the input safety bound' do
+        [Float::INFINITY, -0.1, 1.01].each do |invalid|
+          policy[:related_topic_weight] = invalid
+          expect { described_class.reported_benefit(reports: [report(index: 1, matched: false)]) }
+            .to raise_error(ArgumentError, /related_topic_weight/)
+        end
+        policy[:related_topic_weight] = 1
         expect(described_class.reported_benefit(reports: Array.new(129) { |i| report(index: i) })[:reports]).to eq(0)
-        policy[:max_report_history] = -1
-        expect(described_class.reported_benefit(reports: [report(index: 1, matched: false)])[:estimate]).to eq(0.6)
-        policy[:max_report_history] = 0
-        policy[:related_topic_weight] = -0.1
-        expect(described_class.reported_benefit(reports: [report(index: 127)])[:reports]).to eq(1)
       end
 
       it 'does not publish routing events or accept policy overrides from an invocation' do
@@ -136,132 +138,132 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::Confidence do
 
   describe '.starting_score' do
     it 'returns 0.7 for explicit origin' do
-      expect(described_class.starting_score(:explicit)).to eq(0.7)
+      expect(described_class.starting_score(origin: :explicit)).to eq(0.7)
     end
 
     it 'returns 0.3 for emergent origin' do
-      expect(described_class.starting_score(:emergent)).to eq(0.3)
+      expect(described_class.starting_score(origin: :emergent)).to eq(0.3)
     end
 
     it 'returns 0.5 for seeded origin' do
-      expect(described_class.starting_score(:seeded)).to eq(0.5)
+      expect(described_class.starting_score(origin: :seeded)).to eq(0.5)
     end
 
     it 'returns 0.5 for unknown origin' do
-      expect(described_class.starting_score(:unknown)).to eq(0.5)
+      expect(described_class.starting_score(origin: :unknown)).to eq(0.5)
     end
 
     it 'accepts string origin and converts to symbol' do
-      expect(described_class.starting_score('explicit')).to eq(0.7)
+      expect(described_class.starting_score(origin: 'explicit')).to eq(0.7)
     end
   end
 
   describe '.adjust' do
     it 'increases confidence by 0.02 on success' do
-      expect(described_class.adjust(0.5, :success)).to be_within(0.0001).of(0.52)
+      expect(described_class.adjust(confidence: 0.5, event: :success)).to be_within(0.0001).of(0.52)
     end
 
     it 'decreases confidence by 0.05 on failure' do
-      expect(described_class.adjust(0.5, :failure)).to be_within(0.0001).of(0.45)
+      expect(described_class.adjust(confidence: 0.5, event: :failure)).to be_within(0.0001).of(0.45)
     end
 
     it 'decreases confidence by 0.03 on validation_failure' do
-      expect(described_class.adjust(0.5, :validation_failure)).to be_within(0.0001).of(0.47)
+      expect(described_class.adjust(confidence: 0.5, event: :validation_failure)).to be_within(0.0001).of(0.47)
     end
 
     it 'applies consecutive bonus of 0.05 when consecutive_successes > 50' do
-      result = described_class.adjust(0.5, :success, consecutive_successes: 51)
+      result = described_class.adjust(confidence: 0.5, event: :success, consecutive_successes: 51)
       expect(result).to be_within(0.0001).of(0.57)
     end
 
     it 'does not apply consecutive bonus when consecutive_successes == 50' do
-      result = described_class.adjust(0.5, :success, consecutive_successes: 50)
+      result = described_class.adjust(confidence: 0.5, event: :success, consecutive_successes: 50)
       expect(result).to be_within(0.0001).of(0.52)
     end
 
     it 'does not apply consecutive bonus for non-success events' do
-      result = described_class.adjust(0.5, :failure, consecutive_successes: 100)
+      result = described_class.adjust(confidence: 0.5, event: :failure, consecutive_successes: 100)
       expect(result).to be_within(0.0001).of(0.45)
     end
 
     it 'clamps result at 0.0 when confidence would go negative' do
-      expect(described_class.adjust(0.02, :failure)).to eq(0.0)
+      expect(described_class.adjust(confidence: 0.02, event: :failure)).to eq(0.0)
     end
 
     it 'clamps result at 1.0 when confidence would exceed max' do
-      expect(described_class.adjust(0.99, :success)).to eq(1.0)
+      expect(described_class.adjust(confidence: 0.99, event: :success)).to eq(1.0)
     end
 
-    it 'returns 0.0 for unknown event' do
-      expect(described_class.adjust(0.5, :unknown_event)).to be_within(0.0001).of(0.5)
+    it 'keeps the current confidence for an unknown event' do
+      expect(described_class.adjust(confidence: 0.5, event: :unknown_event)).to be_within(0.0001).of(0.5)
     end
   end
 
   describe '.decay' do
     it 'reduces confidence by the default hourly rate after 1 hour' do
-      expect(described_class.decay(1.0, hours: 1)).to be_within(0.0001).of(0.998)
+      expect(described_class.decay(confidence: 1.0, hours: 1)).to be_within(0.0001).of(0.998)
     end
 
     it 'reduces confidence over multiple hours' do
-      expect(described_class.decay(1.0, hours: 10)).to be_within(0.0001).of(0.998**10)
+      expect(described_class.decay(confidence: 1.0, hours: 10)).to be_within(0.0001).of(0.998**10)
     end
 
     it 'decays from a non-1.0 starting confidence' do
-      expect(described_class.decay(0.5, hours: 1)).to be_within(0.0001).of(0.5 * 0.998)
+      expect(described_class.decay(confidence: 0.5, hours: 1)).to be_within(0.0001).of(0.5 * 0.998)
     end
 
     it 'defaults to 1 hour of decay' do
-      expect(described_class.decay(0.8)).to be_within(0.0001).of(0.8 * 0.998)
+      expect(described_class.decay(confidence: 0.8)).to be_within(0.0001).of(0.8 * 0.998)
     end
 
     it 'clamps result at 0.0 for very low confidence over many hours' do
-      expect(described_class.decay(0.0, hours: 1000)).to eq(0.0)
+      expect(described_class.decay(confidence: 0.0, hours: 1000)).to eq(0.0)
     end
   end
 
   describe '.autonomy_mode' do
     it 'returns :observe for confidence 0.0' do
-      expect(described_class.autonomy_mode(0.0)).to eq(:observe)
+      expect(described_class.autonomy_mode(confidence: 0.0)).to eq(:observe)
     end
 
     it 'returns :observe for confidence 0.15 (within observe range)' do
-      expect(described_class.autonomy_mode(0.15)).to eq(:observe)
+      expect(described_class.autonomy_mode(confidence: 0.15)).to eq(:observe)
     end
 
     it 'returns :filter at the inclusive 0.3 threshold' do
-      expect(described_class.autonomy_mode(0.3)).to eq(:filter)
+      expect(described_class.autonomy_mode(confidence: 0.3)).to eq(:filter)
     end
 
     it 'returns :filter for confidence 0.31 (above observe range)' do
-      expect(described_class.autonomy_mode(0.31)).to eq(:filter)
+      expect(described_class.autonomy_mode(confidence: 0.31)).to eq(:filter)
     end
 
     it 'returns :filter for confidence 0.5 (within filter range)' do
-      expect(described_class.autonomy_mode(0.5)).to eq(:filter)
+      expect(described_class.autonomy_mode(confidence: 0.5)).to eq(:filter)
     end
 
     it 'returns :transform at the inclusive 0.6 threshold' do
-      expect(described_class.autonomy_mode(0.6)).to eq(:transform)
+      expect(described_class.autonomy_mode(confidence: 0.6)).to eq(:transform)
     end
 
     it 'returns :transform for confidence 0.61 (above filter range)' do
-      expect(described_class.autonomy_mode(0.61)).to eq(:transform)
+      expect(described_class.autonomy_mode(confidence: 0.61)).to eq(:transform)
     end
 
     it 'returns :transform for confidence 0.7 (within transform range)' do
-      expect(described_class.autonomy_mode(0.7)).to eq(:transform)
+      expect(described_class.autonomy_mode(confidence: 0.7)).to eq(:transform)
     end
 
     it 'returns :autonomous at the inclusive 0.8 threshold' do
-      expect(described_class.autonomy_mode(0.8)).to eq(:autonomous)
+      expect(described_class.autonomy_mode(confidence: 0.8)).to eq(:autonomous)
     end
 
     it 'returns :autonomous for confidence 0.81 (above transform range)' do
-      expect(described_class.autonomy_mode(0.81)).to eq(:autonomous)
+      expect(described_class.autonomy_mode(confidence: 0.81)).to eq(:autonomous)
     end
 
     it 'returns :autonomous for confidence 1.0 (max)' do
-      expect(described_class.autonomy_mode(1.0)).to eq(:autonomous)
+      expect(described_class.autonomy_mode(confidence: 1.0)).to eq(:autonomous)
     end
   end
 
@@ -279,8 +281,8 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::Confidence do
     }.each do |confidence, expected|
       it "agrees on the mode and capabilities at #{confidence}" do
         expect([
-                 described_class.autonomy_mode(confidence), described_class.can_filter?(confidence),
-                 described_class.can_transform?(confidence), described_class.can_self_modify?(confidence)
+                 described_class.autonomy_mode(confidence: confidence), described_class.can_filter?(confidence: confidence),
+                 described_class.can_transform?(confidence: confidence), described_class.can_self_modify?(confidence: confidence)
                ]).to eq(expected)
       end
     end
@@ -288,43 +290,43 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::Confidence do
 
   describe '.can_filter?' do
     it 'returns true when confidence is exactly 0.3' do
-      expect(described_class.can_filter?(0.3)).to be true
+      expect(described_class.can_filter?(confidence: 0.3)).to be true
     end
 
     it 'returns true when confidence is above 0.3' do
-      expect(described_class.can_filter?(0.5)).to be true
+      expect(described_class.can_filter?(confidence: 0.5)).to be true
     end
 
     it 'returns false when confidence is below 0.3' do
-      expect(described_class.can_filter?(0.29)).to be false
+      expect(described_class.can_filter?(confidence: 0.29)).to be false
     end
   end
 
   describe '.can_transform?' do
     it 'returns true when confidence is exactly 0.6' do
-      expect(described_class.can_transform?(0.6)).to be true
+      expect(described_class.can_transform?(confidence: 0.6)).to be true
     end
 
     it 'returns true when confidence is above 0.6' do
-      expect(described_class.can_transform?(0.8)).to be true
+      expect(described_class.can_transform?(confidence: 0.8)).to be true
     end
 
     it 'returns false when confidence is below 0.6' do
-      expect(described_class.can_transform?(0.59)).to be false
+      expect(described_class.can_transform?(confidence: 0.59)).to be false
     end
   end
 
   describe '.can_self_modify?' do
     it 'returns true when confidence is exactly 0.8' do
-      expect(described_class.can_self_modify?(0.8)).to be true
+      expect(described_class.can_self_modify?(confidence: 0.8)).to be true
     end
 
     it 'returns true when confidence is above 0.8' do
-      expect(described_class.can_self_modify?(0.95)).to be true
+      expect(described_class.can_self_modify?(confidence: 0.95)).to be true
     end
 
     it 'returns false when confidence is below 0.8' do
-      expect(described_class.can_self_modify?(0.79)).to be false
+      expect(described_class.can_self_modify?(confidence: 0.79)).to be false
     end
   end
 end

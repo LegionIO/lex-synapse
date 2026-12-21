@@ -1,8 +1,6 @@
 # frozen_string_literal: true
 
-require 'legion/extensions/synapse/data/models/synapse'
-require 'legion/extensions/synapse/data/models/synapse_mutation'
-require 'legion/extensions/synapse/data/models/synapse_signal'
+require 'legion/extensions/synapse/data'
 require 'legion/extensions/synapse/helpers/confidence'
 require 'legion/extensions/synapse/helpers/reporting_tools'
 
@@ -11,6 +9,7 @@ module Legion
     module Synapse
       module Runners
         module GaiaReport
+          include Legion::Settings::Helper
           extend Legion::Extensions::Synapse::Helpers::ReportingTools
 
           # These aggregate reports work without the optional host tool DSL.
@@ -21,22 +20,26 @@ module Legion
                        desc: 'Summarize routing health, confidence and blast radius across synapses.',
                        remote_invocable: true, mcp_exposed: true, idempotent: true,
                        inputs: {},
-                       outputs: { success: { type: :boolean }, total_synapses: { type: :integer }, health_score: { type: :number } }
+                       outputs: { success: { type: :boolean }, total_synapses: { type: :integer }, active_count: { type: :integer },
+                                  dampened_count: { type: :integer }, observing_count: { type: :integer }, elevated_pain_count: { type: :integer },
+                                  avg_confidence: { type: :number }, emergent_candidates: { type: :integer }, health_score: { type: :number },
+                                  blast_distribution: { type: :object } }
             definition :gaia_reflection,
                        desc: 'Summarize routing health and group recent mutation counts by type and trigger.',
                        remote_invocable: true, mcp_exposed: true, idempotent: true,
                        inputs: {},
-                       outputs: { success: { type: :boolean }, summary: { type: :object }, mutations_1h: { type: :integer } }
+                       outputs: { success: { type: :boolean }, summary: { type: :object }, mutations_1h: { type: :integer },
+                                  mutation_types: { type: :object }, mutation_triggers: { type: :object } }
           end
 
           def gaia_summary(**)
-            Legion::Extensions::Synapse::Data::Model.define_synapse_model
-            synapses = Legion::Extensions::Synapse::Data::Model::Synapse.all
+            synapses = Legion::Data::Model::Synapse::Synapse.all
             active = synapses.select { |s| s.status == 'active' }
             dampened = synapses.select { |s| s.status == 'dampened' }
             observing = synapses.select { |s| s.status == 'observing' }
 
-            pain_threshold = Legion::Extensions::Synapse::Settings.section(name: :confidence)[:elevated_pain_threshold]
+            pain_threshold = settings[:confidence][:elevated_pain_threshold]
+            Legion::Extensions::Synapse::Helpers::Confidence.validate_score!(name: :elevated_pain_threshold, value: pain_threshold)
             elevated_pain = active.select { |s| s.confidence < pain_threshold }
 
             {
@@ -54,9 +57,8 @@ module Legion
           end
 
           def gaia_reflection(**)
-            Legion::Extensions::Synapse::Data::Model.define_synapse_mutation_model
             summary = gaia_summary
-            recent_mutations = Legion::Extensions::Synapse::Data::Model::SynapseMutation
+            recent_mutations = Legion::Data::Model::Synapse::SynapseMutation
                                .where { created_at >= Time.now - 3600 }
                                .all
 

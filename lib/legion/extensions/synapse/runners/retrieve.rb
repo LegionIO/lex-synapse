@@ -3,7 +3,7 @@
 require 'legion/logging/helper'
 require 'legion/extensions/synapse/helpers/knowledge'
 
-require 'legion/extensions/synapse/data/models/synapse'
+require 'legion/extensions/synapse/data'
 require 'legion/extensions/synapse/helpers/confidence'
 
 module Legion
@@ -17,7 +17,6 @@ module Legion
           SEED_CONFIDENCE_THRESHOLD = 0.7
 
           def retrieve_and_seed(knowledge_entries: nil, apollo_client: nil, query: 'synapse routing patterns', limit: 100, **)
-            Data::Model.define_synapse_model
             if knowledge_entries.nil?
               provider = knowledge_provider(client: apollo_client)
               return { success: false, error: 'Apollo unavailable', seeded: [], count: 0 } unless provider
@@ -36,14 +35,14 @@ module Legion
               next unless pattern
               next if synapse_exists?(pattern[:source_function_id], pattern[:target_function_id])
 
-              synapse = Data::Model::Synapse.create(
+              synapse = Legion::Data::Model::Synapse::Synapse.create(
                 source_function_id: pattern[:source_function_id],
                 target_function_id: pattern[:target_function_id],
                 attention:          pattern[:attention],
                 transform:          pattern[:transform],
                 routing_strategy:   pattern[:routing_strategy] || 'direct',
                 origin:             'seeded',
-                confidence:         Helpers::Confidence.starting_score(:seeded),
+                confidence:         Legion::Extensions::Synapse::Helpers::Confidence.starting_score(origin: :seeded),
                 status:             'active'
               )
               seeded << { id: synapse.id, source: pattern[:source_function_id], target: pattern[:target_function_id] }
@@ -81,7 +80,7 @@ module Legion
           end
 
           def synapse_exists?(source_id, target_id)
-            Data::Model::Synapse.where(
+            Legion::Data::Model::Synapse::Synapse.where(
               source_function_id: source_id,
               target_function_id: target_id
             ).any?

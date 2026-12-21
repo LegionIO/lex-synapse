@@ -1,8 +1,6 @@
 # frozen_string_literal: true
 
-require 'legion/extensions/synapse/data/models/synapse'
-require 'legion/extensions/synapse/data/models/synapse_mutation'
-require 'legion/extensions/synapse/data/models/synapse_signal'
+require 'legion/extensions/synapse/data'
 require 'legion/extensions/synapse/helpers/reporting_tools'
 
 module Legion
@@ -21,17 +19,19 @@ module Legion
                        remote_invocable: true, mcp_exposed: true, idempotent: true,
                        inputs: { type: 'object', properties: { synapse_id: { type: 'integer' } }, required: ['synapse_id'] },
                        outputs: { success: { type: :boolean }, synapse_id: { type: :integer }, confidence: { type: :number },
-                                  status: { type: :string }, signals_24h: { type: :integer }, success_rate: { type: :number } }
+                                  status: { type: :string }, origin: { type: :string }, version: { type: :integer },
+                                  signals_24h: { type: :integer }, success_rate: { type: :number, required: false },
+                                  completed_outcomes_24h: { type: :integer }, successful_outcomes_24h: { type: :integer },
+                                  failed_outcomes_24h: { type: :integer }, unresolved_signals_24h: { type: :integer },
+                                  evaluation_successes_24h: { type: :integer }, total_signals: { type: :integer },
+                                  last_mutation: { type: :object, required: false }, error: { type: :string, required: false } }
           end
 
           def report(synapse_id:, **)
-            Legion::Extensions::Synapse::Data::Model.define_synapse_model
-            Legion::Extensions::Synapse::Data::Model.define_synapse_mutation_model
-            Legion::Extensions::Synapse::Data::Model.define_synapse_signal_model
-            synapse = Legion::Extensions::Synapse::Data::Model::Synapse[synapse_id]
+            synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
             return { success: false, error: 'synapse not found' } unless synapse
 
-            signals = synapse.signals_dataset
+            signals = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id)
             window_start = Time.now - 86_400
             recent_signals = signals.where { created_at >= window_start }
 
@@ -41,7 +41,7 @@ module Legion
             completed = successful + failed
             success_rate = completed.positive? ? (successful.to_f / completed).round(4) : nil
 
-            last_mutation = synapse.mutations_dataset.order(Sequel.desc(:id)).first
+            last_mutation = Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).order(Sequel.desc(:id)).first
 
             {
               success:                  true,

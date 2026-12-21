@@ -2,7 +2,7 @@
 
 require 'legion/extensions/transformer/client'
 
-require_relative '../runners/challenge'
+require 'legion/extensions/synapse/runners/challenge'
 
 module Legion
   module Extensions

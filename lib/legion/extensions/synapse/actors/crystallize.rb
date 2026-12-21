@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require_relative '../runners/crystallize'
+require 'legion/extensions/synapse/runners/crystallize'
 
 module Legion
   module Extensions

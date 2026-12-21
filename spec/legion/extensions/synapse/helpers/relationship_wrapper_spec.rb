@@ -1,11 +1,11 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require_relative '../../../../../lib/legion/extensions/synapse/helpers/relationship_wrapper'
+require 'legion/extensions/synapse/helpers/relationship_wrapper'
 
 RSpec.describe Legion::Extensions::Synapse::Helpers::RelationshipWrapper do
   after(:each) do
-    Legion::Extensions::Synapse::Data::Model::Synapse.dataset.delete
+    Legion::Data::Model::Synapse::Synapse.each(&:delete)
   end
 
   let(:relationship) do
@@ -75,7 +75,7 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::RelationshipWrapper do
       described_class.wrap(relationship)
       expect do
         described_class.wrap(relationship)
-      end.not_to(change { Legion::Extensions::Synapse::Data::Model::Synapse.count })
+      end.not_to(change { Legion::Data::Model::Synapse::Synapse.count })
     end
   end
 
@@ -88,7 +88,7 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::RelationshipWrapper do
       it 'destroys the synapse' do
         expect do
           described_class.unwrap(synapse.id)
-        end.to change { Legion::Extensions::Synapse::Data::Model::Synapse.count }.by(-1)
+        end.to change { Legion::Data::Model::Synapse::Synapse.count }.by(-1)
       end
 
       it 'returns success true' do
@@ -112,7 +112,7 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::RelationshipWrapper do
 
     context 'with a synapse that has no relationship_id' do
       let(:plain_synapse) do
-        Legion::Extensions::Synapse::Data::Model::Synapse.create(
+        Legion::Data::Model::Synapse::Synapse.create(
           routing_strategy:    'direct',
           confidence:          0.7,
           baseline_throughput: 1.0,

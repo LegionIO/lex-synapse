@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require_relative '../../../../../lib/legion/extensions/synapse/client'
+require 'legion/extensions/synapse/client'
 
 RSpec.describe 'Proposal integration' do
   let(:transformer_client) { double('TransformerClient') }
@@ -18,20 +18,13 @@ RSpec.describe 'Proposal integration' do
     allow(transformer_client).to receive(:transform).and_return(
       { success: true, result: { mapped: 'value' } }
     )
-    allow(Legion::Extensions::Synapse::Helpers::Proposals).to receive(:reactive?).and_return(true)
-    allow(Legion::Extensions::Synapse::Helpers::Proposals).to receive(:settings).and_return(
-      Legion::Extensions::Synapse::Helpers::Proposals::DEFAULT_SETTINGS
-    )
-    allow(Legion::Extensions::Synapse::Helpers::Proposals).to receive(:llm_engine_options).and_return(
-      { temperature: 0.3, max_tokens: 1024 }
-    )
   end
 
   after(:each) do
-    Legion::Extensions::Synapse::Data::Model::SynapseProposal.dataset.delete
-    Legion::Extensions::Synapse::Data::Model::SynapseSignal.dataset.delete
-    Legion::Extensions::Synapse::Data::Model::SynapseMutation.dataset.delete
-    Legion::Extensions::Synapse::Data::Model::Synapse.dataset.delete
+    Legion::Data::Model::Synapse::SynapseProposal.each(&:delete)
+    Legion::Data::Model::Synapse::SynapseSignal.each(&:delete)
+    Legion::Data::Model::Synapse::SynapseMutation.each(&:delete)
+    Legion::Data::Model::Synapse::Synapse.each(&:delete)
   end
 
   describe 'full evaluate flow with autonomous synapse' do
@@ -63,7 +56,7 @@ RSpec.describe 'Proposal integration' do
       autonomous = client.create(source_function_id: 1, target_function_id: 2)
       autonomous.update(confidence: 0.85)
       12.times do |i|
-        Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
+        Legion::Data::Model::Synapse::SynapseSignal.create(
           synapse_id: autonomous.id, passed_attention: true,
           transform_success: i < 4, latency_ms: 5
         )
@@ -72,13 +65,12 @@ RSpec.describe 'Proposal integration' do
       non_autonomous = client.create(source_function_id: 3, target_function_id: 4)
       non_autonomous.update(confidence: 0.5)
       12.times do
-        Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
+        Legion::Data::Model::Synapse::SynapseSignal.create(
           synapse_id: non_autonomous.id, passed_attention: true,
           transform_success: false, latency_ms: 5
         )
       end
 
-      allow(Legion::Extensions::Synapse::Helpers::Proposals).to receive(:proactive?).and_return(true)
       client.propose_proactive
 
       autonomous_proposals = client.proposals(synapse_id: autonomous.id)
@@ -96,7 +88,7 @@ RSpec.describe 'Proposal integration' do
 
       client.evaluate(synapse_id: synapse.id, payload: { x: 1 })
       proposals = client.proposals(synapse_id: synapse.id, status: 'pending')
-      return if proposals.empty?
+      expect(proposals).not_to be_empty
 
       result = client.review_proposal(proposal_id: proposals.first.id, status: 'approved')
       expect(result[:success]).to be true
@@ -112,13 +104,12 @@ RSpec.describe 'Proposal integration' do
       synapse = client.create(source_function_id: 1, target_function_id: 2)
       synapse.update(confidence: 0.85)
       12.times do |i|
-        Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
+        Legion::Data::Model::Synapse::SynapseSignal.create(
           synapse_id: synapse.id, passed_attention: true,
           transform_success: i < 4, latency_ms: 5
         )
       end
 
-      allow(Legion::Extensions::Synapse::Helpers::Proposals).to receive(:proactive?).and_return(true)
       client.propose_proactive
       first_count = client.proposals(synapse_id: synapse.id).size
 

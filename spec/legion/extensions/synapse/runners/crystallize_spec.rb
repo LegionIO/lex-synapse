@@ -1,13 +1,13 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require_relative '../../../../../lib/legion/extensions/synapse/runners/crystallize'
+require 'legion/extensions/synapse/runners/crystallize'
 
 RSpec.describe Legion::Extensions::Synapse::Runners::Crystallize do
   subject(:crystallizer) { Object.new.extend(described_class) }
 
   after do
-    Legion::Extensions::Synapse::Data::Model::Synapse.where(origin: 'emergent').delete
+    Legion::Data::Model::Synapse::Synapse.where(origin: 'emergent').delete
   end
 
   describe 'scheduled traffic discovery' do
@@ -18,21 +18,23 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Crystallize do
         Integer :function_id
         String :status
       end
-      parent = DB[:tasks].insert(function_id: 900, status: 'task.completed')
-      20.times { DB[:tasks].insert(parent_id: parent, function_id: 901, status: 'task.completed') }
+      require 'legion/data/models/task'
+      allow(Legion::Data::Models).to receive(:loaded_models).and_return(%w[task])
+      parent = Legion::Data::Model::Task.create(function_id: 900, status: 'task.completed')
+      20.times { Legion::Data::Model::Task.create(parent_id: parent.id, function_id: 901, status: 'task.completed') }
     end
 
     after { DB.drop_table(:tasks) }
 
     it 'creates an observing synapse without caller supplied pairs and does not duplicate it' do
       expect(crystallizer.crystallize[:count]).to eq(1)
-      synapse = Legion::Extensions::Synapse::Data::Model::Synapse.first(source_function_id: 900, target_function_id: 901)
+      synapse = Legion::Data::Model::Synapse::Synapse.first(source_function_id: 900, target_function_id: 901)
       expect(synapse.status).to eq('observing')
       expect(crystallizer.crystallize[:count]).to eq(0)
     end
 
     it 'ignores incomplete tasks and below threshold traffic' do
-      DB[:tasks].where(id: DB[:tasks].where(function_id: 901).get(:id)).update(status: 'task.failed')
+      Legion::Data::Model::Task.first(function_id: 901).update(status: 'task.failed')
       expect(crystallizer.crystallize[:count]).to eq(0)
     end
 
@@ -43,6 +45,10 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Crystallize do
   end
 
   describe '#crystallize' do
+    it 'does not require host task history for standalone clients' do
+      expect(crystallizer.crystallize).to eq(success: true, created: [], count: 0)
+    end
+
     context 'with empty input' do
       it 'returns success with zero count' do
         result = crystallizer.crystallize(signal_pairs: [])
@@ -65,7 +71,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Crystallize do
       let(:pairs) { [{ source_function_id: 201, target_function_id: 301, count: 25 }] }
 
       after do
-        Legion::Extensions::Synapse::Data::Model::Synapse.where(
+        Legion::Data::Model::Synapse::Synapse.where(
           source_function_id: 201, target_function_id: 301
         ).delete
       end
@@ -79,7 +85,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Crystallize do
 
       it 'sets origin to emergent' do
         crystallizer.crystallize(signal_pairs: pairs, threshold: 20)
-        synapse = Legion::Extensions::Synapse::Data::Model::Synapse.where(
+        synapse = Legion::Data::Model::Synapse::Synapse.where(
           source_function_id: 201, target_function_id: 301
         ).first
         expect(synapse.origin).to eq('emergent')
@@ -87,7 +93,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Crystallize do
 
       it 'sets status to observing' do
         crystallizer.crystallize(signal_pairs: pairs, threshold: 20)
-        synapse = Legion::Extensions::Synapse::Data::Model::Synapse.where(
+        synapse = Legion::Data::Model::Synapse::Synapse.where(
           source_function_id: 201, target_function_id: 301
         ).first
         expect(synapse.status).to eq('observing')
@@ -95,7 +101,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Crystallize do
 
       it 'sets confidence to 0.3 (emergent starting score)' do
         crystallizer.crystallize(signal_pairs: pairs, threshold: 20)
-        synapse = Legion::Extensions::Synapse::Data::Model::Synapse.where(
+        synapse = Legion::Data::Model::Synapse::Synapse.where(
           source_function_id: 201, target_function_id: 301
         ).first
         expect(synapse.confidence).to eq(0.3)
@@ -106,7 +112,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Crystallize do
       let(:pairs) { [{ source_function_id: 401, target_function_id: 501, count: 30 }] }
 
       let!(:existing) do
-        Legion::Extensions::Synapse::Data::Model::Synapse.create(
+        Legion::Data::Model::Synapse::Synapse.create(
           source_function_id:  401,
           target_function_id:  501,
           routing_strategy:    'direct',
@@ -136,7 +142,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Crystallize do
       end
 
       after do
-        Legion::Extensions::Synapse::Data::Model::Synapse.where(
+        Legion::Data::Model::Synapse::Synapse.where(
           source_function_id: [601, 603]
         ).delete
       end

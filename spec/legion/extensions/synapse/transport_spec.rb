@@ -19,7 +19,7 @@ RSpec.describe 'Synapse Transport' do
   it 'defines additional_e_to_q' do
     bindings = Legion::Extensions::Synapse::Transport.additional_e_to_q
     expect(bindings).to be_an(Array)
-    expect(bindings.size).to eq(5)
+    expect(bindings.size).to eq(7)
   end
 
   it 'declares the two exchange names used by remote dispatch and the function catalog' do
@@ -76,11 +76,27 @@ RSpec.describe 'Synapse Transport' do
   it 'keeps the existing evaluation and failure triggers alongside the shared task exchange' do
     expect(Legion::Extensions::Synapse::Transport.additional_e_to_q).to contain_exactly(
       { from: Legion::Transport::Exchanges::Task, to: 'evaluate', routing_key: 'synapse.evaluate' },
+      { from: Legion::Transport::Exchanges::Task, to: 'evaluate', routing_key: 'synapse.signal' },
+      { from: Legion::Transport::Exchanges::Task, to: 'pain', routing_key: 'synapse.pain' },
       { from: Legion::Transport::Exchanges::Task, to: 'pain', routing_key: 'task.failed' },
       { from: Legion::Transport::Exchanges::Task, to: 'evaluate', routing_key: 'lex.synapse.runners.evaluate.#' },
       { from: Legion::Transport::Exchanges::Task, to: 'pain', routing_key: 'lex.synapse.runners.pain.#' },
       { from: 'task', to: 'pain', routing_key: 'task.failed' }
     )
+  end
+
+  it 'binds the Signal and Pain message keys to their subscriptions exactly once' do
+    messages = {
+      Legion::Extensions::Synapse::Transport::Messages::Signal => 'evaluate',
+      Legion::Extensions::Synapse::Transport::Messages::Pain   => 'pain'
+    }
+    messages.each do |message_class, destination|
+      message = message_class.allocate
+      bindings = Legion::Extensions::Synapse::Transport.additional_e_to_q.select do |binding|
+        binding[:from] == message.exchange && binding[:routing_key] == message.routing_key
+      end
+      expect(bindings.map { |binding| binding[:to] }).to eq([destination])
+    end
   end
 
   it 'has evaluate routing key' do

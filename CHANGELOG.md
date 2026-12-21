@@ -8,9 +8,13 @@
 - Expose the routing report, health summary and recent mutation summary as deferred, read-only tools. Private feedback scoring remains local.
 
 ### Changed
+- Use keyword arguments for confidence calculations. The settings loader registers Synapse defaults for hosted and standalone calls. Invalid confidence values raise `ArgumentError` with the setting name. Require `legion-settings` 1.4.5 and `legion-logging` 1.5.0 or newer.
+- Load the five existing routing models under `Legion::Data::Model::Synapse`. Read completed tasks and target function metadata through the host models. The existing schema and migrations are unchanged.
 - Require `legion-transport` 1.4.32 or newer for in-process topic routing. Retain existing evaluation and pain bindings on their original exchanges.
 
 ### Fixed
+- Bind the bundled Signal and Pain messages to their consumers. Keep Challenge callable when the host loads BlastRadius first.
+- Respect a zero proposal limit and the configured proposal interval. Prevent a threshold change during evaluation from granting new proposal permissions.
 - Restore hosted transport and remote job subscriptions. Route remote API and default Tasker and Scheduler addresses to the same runner queues while preserving the existing periodic actors.
 
 ## [0.4.40] - 2026-11-22

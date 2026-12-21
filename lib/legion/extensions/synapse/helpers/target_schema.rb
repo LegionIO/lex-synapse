@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'legion/data/model'
 require 'legion/settings/extensions'
 
 module Legion
@@ -7,26 +8,25 @@ module Legion
     module Synapse
       module Helpers
         module TargetSchema
-          def self.resolve(function_id:, db:, **)
-            return {} unless %i[functions runners extensions].all? { |table| db.table_exists?(table) }
+          def self.resolve(function_id:, **)
+            # Standalone Synapse databases need not load the host function catalog.
+            return {} unless %w[extension runner function].all? { |name| Array(Legion::Data::Models.loaded_models).include?(name) }
 
-            target = db[:functions].join(:runners, id: :runner_id)
-                                   .join(:extensions, id: Sequel[:runners][:extension_id])
-                                   .where(Sequel[:functions][:id] => function_id)
-                                   .select(Sequel[:functions][:name].as(:function), Sequel[:functions][:args],
-                                           Sequel[:runners][:name].as(:runner), Sequel[:extensions][:name].as(:extension)).first
-            return {} unless target
+            target = Legion::Data::Model::Function[function_id]
+            runner = target&.runner
+            extension = runner&.extension
+            return {} unless extension
 
-            extension = target[:extension].delete_prefix('lex-')
+            name = extension.name.delete_prefix('lex-')
             tools = Legion::Settings::Extensions.tools.select do |tool|
-              tool[:extension].to_s.delete_prefix('lex-') == extension && tool[:runner] == target[:runner] &&
-                (tool[:function] == target[:function] || tool[:name] == "legion-#{extension}-#{target[:runner]}-#{target[:function]}")
+              tool[:extension].to_s.delete_prefix('lex-') == name && tool[:runner] == runner.name &&
+                (tool[:function] == target.name || tool[:name] == "legion-#{name}-#{runner.name}-#{target.name}")
             end
             schemas = tools.map { |tool| tool[:input_schema] }.reject(&:empty?).uniq
             return schemas.first if schemas.one?
             return {} if schemas.size > 1
 
-            signature_schema(args: target[:args])
+            signature_schema(args: target.args)
           end
 
           def self.signature_schema(args:, **)

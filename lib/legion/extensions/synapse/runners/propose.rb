@@ -5,23 +5,21 @@ require 'legion/extensions/synapse/helpers/target_schema'
 
 require 'legion/extensions/synapse/helpers/confidence'
 require 'legion/extensions/synapse/helpers/proposals'
-require 'legion/extensions/synapse/data/models/synapse'
-require 'legion/extensions/synapse/data/models/synapse_signal'
-require 'legion/extensions/synapse/data/models/synapse_proposal'
+require 'legion/extensions/synapse/data'
 
 module Legion
   module Extensions
     module Synapse
       module Runners
         module Propose
+          include Legion::Settings::Helper
           include Legion::Logging::Helper
 
           PAIN_CORRELATION_THRESHOLD = 3
 
           def propose_reactive(synapse:, payload:, signal_id:, attention_result:, transform_result:,
-                               transformer_client: nil)
-            Data::Model.define_synapse_proposal_model
-            return { proposals: [] } unless Helpers::Proposals.reactive?
+                               transformer_client: nil, **)
+            return { proposals: [] } unless Legion::Extensions::Synapse::Helpers::Proposals.reactive?
             return { proposals: [] } unless transformer_client
 
             proposals = []
@@ -40,28 +38,26 @@ module Legion
             { proposals: proposals.compact }
           end
 
-          def propose_proactive
-            Data::Model.define_synapse_model
-            Data::Model.define_synapse_proposal_model
-            Data::Model.define_synapse_signal_model
-            return { proposals: [] } unless Helpers::Proposals.proactive?
+          def propose_proactive(**)
+            return { proposals: [] } unless Legion::Extensions::Synapse::Helpers::Proposals.proactive?
 
-            settings = Helpers::Proposals.settings
-            max_per_run = settings[:max_per_run] || 3
+            max_per_run = settings[:proposals][:max_per_run]
+            return { proposals: [] } unless max_per_run.positive?
+
             all_proposals = []
 
-            Data::Model::Synapse.where(status: 'active').all.each do |synapse|
-              next unless Helpers::Confidence.can_self_modify?(synapse.confidence)
+            Legion::Data::Model::Synapse::Synapse.where(status: 'active').all.each do |synapse|
+              next unless Legion::Extensions::Synapse::Helpers::Confidence.can_self_modify?(confidence: synapse.confidence)
 
               count = 0
-              proposal = analyze_success_rate(synapse, settings)
+              proposal = analyze_success_rate(synapse)
               if proposal
                 all_proposals << proposal
                 count += 1
               end
 
               if count < max_per_run
-                proposal = analyze_payload_drift(synapse, settings)
+                proposal = analyze_payload_drift(synapse)
                 if proposal
                   all_proposals << proposal
                   count += 1
@@ -124,15 +120,15 @@ module Legion
             )
           end
 
-          def analyze_success_rate(synapse, settings)
-            threshold = settings[:success_rate_threshold] || 0.8
-            signals = Data::Model::SynapseSignal.where(synapse_id: synapse.id).order(Sequel.desc(:id)).limit(100).all
+          def analyze_success_rate(synapse)
+            threshold = settings[:proposals][:success_rate_threshold]
+            signals = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).order(Sequel.desc(:id)).limit(100).all
             return nil if signals.size < 10
 
             success_count = signals.count(&:transform_success)
             rate = success_count.to_f / signals.size
             return nil if rate >= threshold
-            return nil if dedup_exists?(synapse.id, 'transform_mutation', 'proactive', settings)
+            return nil if dedup_exists?(synapse.id, 'transform_mutation', 'proactive')
 
             create_proposal(
               synapse: synapse, signal_id: nil, proposal_type: 'transform_mutation',
@@ -143,17 +139,17 @@ module Legion
             )
           end
 
-          def analyze_payload_drift(synapse, settings)
+          def analyze_payload_drift(synapse)
             return nil if synapse.transform.nil? || synapse.transform.to_s.strip.empty?
 
-            drift_threshold = settings[:payload_drift_threshold] || 0.2
-            signals = Data::Model::SynapseSignal.where(synapse_id: synapse.id).order(Sequel.desc(:id)).limit(50).all
+            drift_threshold = settings[:proposals][:payload_drift_threshold]
+            signals = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).order(Sequel.desc(:id)).limit(50).all
             return nil if signals.size < 10
 
             failed = signals.count { |s| !s.transform_success }
             drift_rate = failed.to_f / signals.size
             return nil if drift_rate < drift_threshold
-            return nil if dedup_exists?(synapse.id, 'transform_mutation', 'proactive', settings)
+            return nil if dedup_exists?(synapse.id, 'transform_mutation', 'proactive')
 
             create_proposal(
               synapse: synapse, signal_id: nil, proposal_type: 'transform_mutation',
@@ -165,9 +161,9 @@ module Legion
           end
 
           def analyze_routing(synapse)
-            return nil if dedup_exists?(synapse.id, 'route_change', 'proactive', Helpers::Proposals.settings)
+            return nil if dedup_exists?(synapse.id, 'route_change', 'proactive')
 
-            signals = Data::Model::SynapseSignal.where(synapse_id: synapse.id).order(Sequel.desc(:id)).limit(50).all
+            signals = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).order(Sequel.desc(:id)).limit(50).all
             return nil if signals.size < 10
 
             # TODO: implement routing analysis (e.g. detect latency patterns that suggest a better route)
@@ -181,22 +177,22 @@ module Legion
           end
 
           def recent_failed_signals(synapse, limit)
-            Data::Model::SynapseSignal.where(
+            Legion::Data::Model::Synapse::SynapseSignal.where(
               synapse_id: synapse.id, downstream_outcome: 'failed'
             ).order(Sequel.desc(:id)).limit(limit).all
           end
 
-          def dedup_exists?(synapse_id, proposal_type, trigger, settings)
-            window = settings[:dedup_window_hours] || 24
+          def dedup_exists?(synapse_id, proposal_type, trigger)
+            window = settings[:proposals][:dedup_window_hours]
             cutoff = Time.now - (window * 3600)
-            Data::Model::SynapseProposal.where(
+            Legion::Data::Model::Synapse::SynapseProposal.where(
               synapse_id: synapse_id, proposal_type: proposal_type,
               trigger: trigger, status: 'pending'
-            ).where(Sequel.lit('created_at >= ?', cutoff)).any?
+            ).where { created_at >= cutoff }.any?
           end
 
           def create_proposal(synapse:, signal_id:, proposal_type:, trigger:, inputs:, output:, rationale:)
-            Data::Model::SynapseProposal.create(
+            Legion::Data::Model::Synapse::SynapseProposal.create(
               synapse_id:    synapse.id,
               signal_id:     signal_id,
               proposal_type: proposal_type,
@@ -211,7 +207,7 @@ module Legion
           def call_llm(transformer_client, prompt)
             return { output: nil } unless transformer_client
 
-            engine_options = Helpers::Proposals.llm_engine_options
+            engine_options = settings[:proposals][:llm_engine_options]
             result = transformer_client.transform(
               transformation: prompt, payload: {}, engine: :llm, engine_options: engine_options
             )
@@ -236,7 +232,7 @@ module Legion
           end
 
           def discovery_schema(function_id)
-            Legion::Extensions::Synapse::Helpers::TargetSchema.resolve(function_id: function_id, db: Sequel::Model.db)
+            Legion::Extensions::Synapse::Helpers::TargetSchema.resolve(function_id: function_id)
           rescue Sequel::DatabaseError, Legion::JSON::ParseError => e
             handle_exception(e, level: :warn, operation: :lookup_target_schema, function_id: function_id)
             nil
@@ -268,8 +264,6 @@ module Legion
               "There have been #{recent_failures.size} downstream failures despite attention passing. " \
               'Suggest refined attention rules as a JSON condition object. Return only JSON.'
           end
-
-          include Legion::Extensions::Helpers::Lex if defined?(Legion::Extensions::Helpers::Lex)
         end
       end
     end

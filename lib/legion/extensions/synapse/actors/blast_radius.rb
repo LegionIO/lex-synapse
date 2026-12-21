@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require_relative '../runners/blast_radius'
+require 'legion/extensions/synapse/runners/blast_radius'
 
 module Legion
   module Extensions

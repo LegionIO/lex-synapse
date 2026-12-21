@@ -1,8 +1,7 @@
 # frozen_string_literal: true
 
-require_relative '../data/models/synapse'
-require_relative '../data/models/synapse_mutation'
-require_relative '../helpers/confidence'
+require 'legion/extensions/synapse/data'
+require 'legion/extensions/synapse/helpers/confidence'
 
 module Legion
   module Extensions
@@ -10,13 +9,11 @@ module Legion
       module Runners
         module Dream
           def dream_replay(synapse_id: nil, **)
-            Data::Model.define_synapse_model
-            Data::Model.define_synapse_mutation_model
             synapses = if synapse_id
-                         s = Data::Model::Synapse[synapse_id]
+                         s = Legion::Data::Model::Synapse::Synapse[synapse_id]
                          s ? [s] : []
                        else
-                         Data::Model::Synapse.where { version > 1 }.all
+                         Legion::Data::Model::Synapse::Synapse.where { version > 1 }.all
                        end
 
             replays = synapses.map { |s| replay_mutations(s) }
@@ -29,17 +26,16 @@ module Legion
           end
 
           def dream_simulate(synapse_id:, mutation_type:, changes:, **)
-            Data::Model.define_synapse_model
-            synapse = Data::Model::Synapse[synapse_id]
+            synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
             return { success: false, error: 'synapse not found' } unless synapse
 
             before = snapshot_state(synapse)
             simulated = apply_simulated_changes(before, mutation_type, changes)
-            simulated_confidence = Helpers::Confidence.adjust(
-              simulated[:confidence] || synapse.confidence,
-              :success
+            simulated_confidence = Legion::Extensions::Synapse::Helpers::Confidence.adjust(
+              confidence: simulated[:confidence] || synapse.confidence,
+              event:      :success
             )
-            simulated_mode = Helpers::Confidence.autonomy_mode(simulated_confidence)
+            simulated_mode = Legion::Extensions::Synapse::Helpers::Confidence.autonomy_mode(confidence: simulated_confidence)
 
             {
               success:              true,
@@ -55,7 +51,7 @@ module Legion
           private
 
           def replay_mutations(synapse)
-            mutations = synapse.mutations_dataset.order(:version).all
+            mutations = Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).order(:version).all
             timeline = mutations.map do |m|
               {
                 version:       m.version,
