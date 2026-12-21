@@ -3,6 +3,7 @@
 require 'legion/logging/helper'
 
 require 'legion/extensions/synapse/helpers/challenge'
+require 'legion/extensions/synapse/helpers/proposals'
 require 'legion/extensions/synapse/helpers/confidence'
 require 'legion/extensions/synapse/data'
 require 'legion/extensions/synapse/runners/blast_radius'
@@ -44,15 +45,13 @@ module Legion
               return { success: false, deferred: true, proposal_id: proposal.id, reason: :review_backoff }
             end
 
+            impact, confidence_impact = proposal_impact(proposal: proposal, synapse: synapse)
             claimed = Legion::Data::Model::Synapse::SynapseProposal.where(id: proposal.id, status: 'pending',
                                                                           challenge_state: proposal.challenge_state,
                                                                           review_attempts: proposal.review_attempts).update(challenge_state: 'challenging')
             return { success: false, error: 'proposal already claimed' } if claimed.zero?
 
             proposal.refresh
-
-            impact = calculate_impact_score(proposal, synapse)
-            confidence_impact = estimate_confidence_impact(proposal, synapse)
             proposal.update(impact_score: impact, estimated_confidence_impact: confidence_impact)
 
             if review_required?(impact: impact, synapse: synapse)
@@ -72,13 +71,14 @@ module Legion
             return { success: false, error: 'proposal not applied' } unless proposal.status == 'applied'
 
             window = settings[:challenge][:outcome_observation_window]
+            return { success: false, error: 'outcome review disabled' } unless window.positive?
 
             signals = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: proposal.synapse_id)
                                                                  .order(Sequel.desc(:id)).limit(window).all
             return { success: false, error: 'insufficient signals' } if signals.size < window
 
             success_rate = signals.count(&:transform_success).to_f / signals.size
-            proposal_succeeded = success_rate >= 0.7
+            proposal_succeeded = success_rate >= settings[:challenge][:outcome_success_threshold]
 
             challenges = Legion::Data::Model::Synapse::SynapseChallenge.where(proposal_id: proposal_id)
                                                                        .exclude(verdict: 'abstain').all
@@ -106,7 +106,8 @@ module Legion
             synapse = Legion::Data::Model::Synapse::Synapse[proposal.synapse_id]
             return { success: false, error: 'synapse not found' } unless synapse
 
-            if proposal.status == 'auto_accepted' && review_required?(impact: calculate_impact_score(proposal, synapse), synapse: synapse)
+            impact, = proposal_impact(proposal: proposal, synapse: synapse) if proposal.status == 'auto_accepted'
+            if impact && review_required?(impact: impact, synapse: synapse)
               reviewed = Legion::Data::Model::Synapse::SynapseChallenge.where(proposal_id: proposal.id, challenger_type: 'llm',
                                                                               verdict: %w[support challenge]).any?
               return defer_review(proposal: proposal, reason: :reviewer_unavailable) unless reviewed
@@ -131,9 +132,8 @@ module Legion
           end
 
           def run_challenge_cycle(transformer_client: nil, **)
-            return { challenged: 0, deferred: 0, applied: 0, resolved: 0 } unless settings[:challenge][:enabled] == true
-
             max = settings[:challenge][:max_per_cycle]
+            return { challenged: 0, deferred: 0, applied: 0, resolved: 0 } unless settings[:challenge][:enabled] == true && max.positive?
 
             challenged = 0
             deferred = 0
@@ -151,6 +151,8 @@ module Legion
 
             resolved = 0
             window = settings[:challenge][:outcome_observation_window]
+            return { challenged: challenged, deferred: deferred, applied: applied, resolved: 0 } unless window.positive?
+
             Legion::Data::Model::Synapse::SynapseProposal.where(status: 'applied').each do |proposal|
               cutoff = proposal.reviewed_at || proposal.created_at
               post_signals = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: proposal.synapse_id)
@@ -275,20 +277,31 @@ module Legion
             { success: true, challenge_score: score, decision: decision }
           end
 
-          def calculate_impact_score(proposal, synapse)
-            base = Legion::Extensions::Synapse::Helpers::Challenge::IMPACT_WEIGHTS.fetch(proposal.proposal_type, 0.5)
+          def proposal_impact(proposal:, synapse:)
+            challenge = settings[:challenge]
+            weights = challenge[:impact_weights]
+            type = proposal.proposal_type
+            key = Legion::Extensions::Synapse::Helpers::Proposals::VALID_PROPOSAL_TYPES.include?(type) ? type.to_sym : :unknown
+            multiplier = blast_multiplier_for(synapse.blast_radius)
+            limits = [multiplier, challenge[:minimum_baseline_throughput], challenge[:maximum_throughput_factor], challenge[:confidence_impact_scale]]
+            unless (0.0..1.0).cover?(weights[key]) && limits.all? { |value| value.is_a?(Numeric) && value.real? && value.finite? && !value.negative? }
+              raise ArgumentError, 'invalid extensions.synapse challenge weight, multiplier or throughput setting'
+            end
+
+            weighted = weights[key] * multiplier
             recent_signals = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).count
-            baseline = [synapse.baseline_throughput, 1.0].max
-            throughput_factor = [recent_signals.to_f / baseline, 2.0].min
-
-            multiplier = blast_multiplier_for(synapse.blast_radius.to_s)
-            (base * synapse.confidence * throughput_factor * multiplier).clamp(0.0, 1.0)
-          end
-
-          def estimate_confidence_impact(proposal, synapse)
-            base = Legion::Extensions::Synapse::Helpers::Challenge::IMPACT_WEIGHTS.fetch(proposal.proposal_type, 0.5)
-            multiplier = blast_multiplier_for(synapse.blast_radius.to_s)
-            (base * multiplier * 0.1).clamp(0.0, 1.0)
+            baseline = [synapse.baseline_throughput, challenge[:minimum_baseline_throughput]].max
+            maximum = challenge[:maximum_throughput_factor]
+            throughput_factor = if recent_signals.zero?
+                                  0.0
+                                elsif baseline.positive?
+                                  [recent_signals.to_f / baseline, maximum].min
+                                else
+                                  maximum
+                                end
+            impact = (weighted * synapse.confidence * throughput_factor).clamp(0.0, 1.0)
+            confidence_impact = (weighted * challenge[:confidence_impact_scale]).clamp(0.0, 1.0)
+            [impact, confidence_impact]
           end
 
           def build_challenge_prompt(proposal, synapse)
@@ -303,10 +316,11 @@ module Legion
           end
 
           def parse_llm_verdict(response)
+            limit = settings[:challenge][:reasoning_limit]
             if response.is_a?(Hash)
               verdict = response[:verdict].to_s.downcase
               verdict = 'abstain' unless Legion::Extensions::Synapse::Helpers::Challenge::VALID_VERDICTS.include?(verdict)
-              return [verdict, response[:reasoning].to_s.slice(0, 200)]
+              return [verdict, response[:reasoning].to_s.slice(0, limit)]
             end
             return ['abstain', 'no LLM response'] unless response.is_a?(String)
 
@@ -320,15 +334,18 @@ module Legion
                       end
 
             reasoning_match = text.match(/REASONING:\s*(.+)/i)
-            reasoning = reasoning_match ? reasoning_match[1].strip : text.slice(0, 200)
+            reasoning = (reasoning_match ? reasoning_match[1].strip : text).slice(0, limit)
 
             [verdict, reasoning]
           end
 
           def rolling_llm_confidence
+            limit = settings[:challenge][:challenger_history_limit]
+            return settings[:challenge][:challenger_starting_confidence] unless limit.positive?
+
             recent = Legion::Data::Model::Synapse::SynapseChallenge.where(challenger_type: 'llm')
                                                                    .exclude(outcome: nil)
-                                                                   .order(Sequel.desc(:id)).limit(20).all
+                                                                   .order(Sequel.desc(:id)).limit(limit).all
             return settings[:challenge][:challenger_starting_confidence] if recent.empty?
 
             recent.sum(&:challenger_confidence).to_f / recent.size

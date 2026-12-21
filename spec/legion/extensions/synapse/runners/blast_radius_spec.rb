@@ -1,11 +1,11 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'legion/extensions/synapse/client'
 require 'legion/extensions/synapse/runners/blast_radius'
 
 RSpec.describe Legion::Extensions::Synapse::Runners::BlastRadius do
-  let(:test_class) { Class.new { include Legion::Extensions::Synapse::Runners::BlastRadius } }
-  let(:runner) { test_class.new }
+  let(:runner) { Legion::Extensions::Synapse::Client.new }
 
   after do
     Legion::Data::Model::Synapse::Synapse.each(&:delete)

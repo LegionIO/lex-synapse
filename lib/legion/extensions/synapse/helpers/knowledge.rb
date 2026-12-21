@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/logging/helper'
+require 'legion/extensions/synapse/settings'
 
 module Legion
   module Extensions
@@ -8,6 +9,7 @@ module Legion
       module Helpers
         module Knowledge
           include Legion::Logging::Helper
+          include Legion::Settings::Helper
 
           PATTERN_FORMAT = 'legion.synapse_pattern'
 
@@ -28,9 +30,9 @@ module Legion
             { success: false, error: e.message }
           end
 
-          def fetch_patterns(provider:, query:, limit:)
+          def fetch_patterns(provider:, query:, limit:, min_confidence:)
             provider.retrieve(text: query, limit: limit, scope: :global, tags: ['synapse'],
-                              min_confidence: 0.7, status: %i[confirmed candidate])
+                              min_confidence: min_confidence, status: %i[confirmed candidate])
           rescue StandardError => e
             raise if e.is_a?(NoMethodError) || e.is_a?(ArgumentError) || e.is_a?(TypeError)
 

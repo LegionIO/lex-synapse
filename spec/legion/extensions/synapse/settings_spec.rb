@@ -15,7 +15,8 @@ RSpec.describe Legion::Extensions::Synapse, 'settings registration' do
             sample: { keep: 1 },
             synapse: {
               confidence: { starting_scores: { explicit: 0.2 }, related_topic_weight: 0 },
-              proposals: { enabled: false }, challenge: { enabled: false }
+              proposals: { enabled: false }, challenge: { enabled: false, impact_weights: { transform_mutation: 0 } },
+              blast_radius: { multipliers: { high: 0.25 } }
             }
           }
         }))
@@ -30,6 +31,9 @@ RSpec.describe Legion::Extensions::Synapse, 'settings registration' do
         abort 'nested defaults missing' unless confidence.starting_score(origin: :emergent) == 0.3
         abort 'zero lost' unless client.settings[:confidence][:related_topic_weight].zero?
         abort 'false lost' if proposals.reactive? || client.settings[:challenge][:enabled]
+        abort 'default impact missing' unless client.settings[:challenge][:impact_weights][:route_change] == 0.8
+        abort 'explicit weight lost' unless client.settings[:challenge][:impact_weights][:transform_mutation].zero?
+        abort 'wrong blast multiplier' unless client.blast_multiplier_for('HIGH') == 0.25
         abort 'sibling missing' unless Legion::Settings[:extensions][:sample][:keep] == 1
         file.rewind
         file.truncate(0)
@@ -39,6 +43,8 @@ RSpec.describe Legion::Extensions::Synapse, 'settings registration' do
         abort 'old value retained' unless confidence.starting_score(origin: :explicit) == 0.7
         abort 'no default after reload' unless proposals.reactive?
         abort 'wrong decay after reload' unless confidence.decay(confidence: 1.0) == 0.4
+        abort 'stale impact' unless client.settings[:challenge][:impact_weights][:transform_mutation] == 0.5
+        abort 'stale multiplier' unless client.blast_multiplier_for('HIGH') == 2.0
         abort 'wrong client scope' if client.settings.key?(:client)
       end
     RUBY

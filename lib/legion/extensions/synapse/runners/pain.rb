@@ -9,9 +9,8 @@ module Legion
     module Synapse
       module Runners
         module Pain
+          include Legion::Settings::Helper
           include Legion::Extensions::Synapse::Runners::Revert
-
-          CONSECUTIVE_FAILURE_THRESHOLD = 3
 
           def handle_pain(synapse_id:, task_id: nil, signal_id: nil, **)
             synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
@@ -27,13 +26,12 @@ module Legion
             new_confidence = record_failure(synapse: synapse, task_id: task_id, signal_id: signal_id)
             return { success: true, duplicate: true } unless new_confidence
 
-            # Check consecutive failures
-            consecutive = count_consecutive_failures(synapse)
+            threshold = settings[:pain][:consecutive_failure_threshold]
+            consecutive = count_consecutive_failures(synapse: synapse, limit: threshold)
 
             result = { success: true, confidence: new_confidence, consecutive_failures: consecutive }
 
-            # Auto-revert on 3+ consecutive failures
-            if consecutive >= CONSECUTIVE_FAILURE_THRESHOLD
+            if threshold.positive? && consecutive >= threshold
               result[:action] = :auto_revert
               revert_result = revert(synapse_id: synapse_id, trigger: 'pain')
               result[:reverted] = revert_result[:success] == true
@@ -88,23 +86,30 @@ module Legion
             end
           end
 
-          def count_consecutive_failures(synapse)
+          def count_consecutive_failures(synapse:, limit:)
+            return 0 unless limit.positive?
+
             recent = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id)
                                                                 .exclude(downstream_outcome: nil)
                                                                 .order(Sequel.desc(:id))
-                                                                .limit(CONSECUTIVE_FAILURE_THRESHOLD)
+                                                                .limit(limit)
                                                                 .all
             recent.take_while { |s| s.downstream_outcome == 'failed' }.size
           end
 
           def should_dampen_from_pain?(synapse)
-            window_start = Time.now - 300
+            pain = settings[:pain]
+            window = pain[:dampening_window_seconds]
+            return false unless window.positive?
+
+            window_start = Time.now - window
             recent = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id)
                                                                 .where(downstream_outcome: 'failed')
                                                                 .where { created_at >= window_start }
                                                                 .count
-            baseline_signals = [synapse.baseline_throughput * 5, 5].max
-            recent > (baseline_signals * 2)
+            # Stored baselines are in signals per minute.
+            baseline_signals = [synapse.baseline_throughput * window / 60.0, pain[:minimum_baseline_signals]].max
+            recent > (baseline_signals * pain[:dampening_multiplier])
           end
         end
       end

@@ -9,11 +9,9 @@ module Legion
     module Synapse
       module Runners
         module Crystallize
-          EMERGENCE_THRESHOLD = 20
+          include Legion::Settings::Helper
 
-          TRAFFIC_SAMPLE_LIMIT = 1000
-
-          def crystallize(signal_pairs: nil, threshold: EMERGENCE_THRESHOLD, **)
+          def crystallize(signal_pairs: nil, threshold: settings[:crystallize][:emergence_threshold], **)
             signal_pairs ||= observed_task_pairs
             created = []
 
@@ -24,6 +22,7 @@ module Legion
               synapse = Legion::Data::Model::Synapse::Synapse.create(
                 source_function_id: pair[:source_function_id],
                 target_function_id: pair[:target_function_id],
+                routing_strategy:   settings[:routing_strategy],
                 origin:             'emergent',
                 confidence:         Legion::Extensions::Synapse::Helpers::Confidence.starting_score(origin: :emergent),
                 status:             'observing'
@@ -40,8 +39,11 @@ module Legion
             # Standalone clients may supply explicit pairs without loading the host task history.
             return [] unless Array(Legion::Data::Models.loaded_models).include?('task')
 
+            limit = settings[:crystallize][:traffic_sample_limit]
+            return [] unless limit.positive?
+
             children = Legion::Data::Model::Task.where(status: 'task.completed').exclude(parent_id: nil)
-                                                .exclude(function_id: nil).reverse_order(:id).limit(TRAFFIC_SAMPLE_LIMIT).all
+                                                .exclude(function_id: nil).reverse_order(:id).limit(limit).all
             parents = Legion::Data::Model::Task.where(id: children.map { |child| child[:parent_id] })
                                                .select_map(%i[id function_id]).to_h
             counts = Hash.new(0)

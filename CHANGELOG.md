@@ -2,6 +2,8 @@
 
 ## [0.4.41] - 2026-12-18
 ### Added
+- Configure actor periods, task sampling, route defaults, failure reversion, baseline tracking and dampening under `extensions.synapse`. Changing the decay check period preserves hourly scoring.
+- Configure proposal samples, impact weights, blast-radius thresholds and multipliers, outcome grading, reviewer history and Apollo eligibility. HIGH and CRITICAL routes still require an independent review before automatic application.
 - `Legion::Extensions::Synapse::Helpers::Confidence.reported_benefit` scores distinct, attributed human assessments of verified work. Feedback from other topics has bounded influence and the latest direct rejection vetoes the approach for the current topic.
 - Configure the recent scoring window, symmetric prior weight and related-topic weight under `extensions.synapse.confidence`. Keep the latest direct decision across the full validated history.
 - Configure initial scores including the unknown-origin fallback, reward and penalty adjustments, streak bonuses, idle decay, ordered autonomy thresholds and the GAIA pain threshold in the same section. Standalone and persisted scoring share the validated policy and existing defaults.

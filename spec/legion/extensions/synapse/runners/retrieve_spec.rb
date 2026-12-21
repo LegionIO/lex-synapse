@@ -1,10 +1,11 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'legion/extensions/synapse/client'
 require 'legion/extensions/synapse/runners/retrieve'
 
 RSpec.describe Legion::Extensions::Synapse::Runners::Retrieve do
-  subject(:retriever) { Object.new.extend(described_class) }
+  subject(:retriever) { Legion::Extensions::Synapse::Client.new }
 
   def valid_entry(source: 100, target: 200, confidence: 0.8, content_type: 'synapse_pattern')
     {

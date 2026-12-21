@@ -14,14 +14,19 @@ module Legion
           include Legion::Logging::Helper
           include Legion::Extensions::Synapse::Helpers::Knowledge
 
-          SEED_CONFIDENCE_THRESHOLD = 0.7
+          def retrieve_and_seed(knowledge_entries: nil, apollo_client: nil, query: settings[:knowledge][:query],
+                                limit: settings[:knowledge][:retrieval_limit], **)
+            threshold = settings[:knowledge][:seed_confidence_threshold]
+            raise ArgumentError, 'invalid extensions.synapse.knowledge.seed_confidence_threshold' unless (0.0..1.0).cover?(threshold)
 
-          def retrieve_and_seed(knowledge_entries: nil, apollo_client: nil, query: 'synapse routing patterns', limit: 100, **)
             if knowledge_entries.nil?
+              raise ArgumentError, 'retrieval limit must be a nonnegative integer' unless limit.is_a?(Integer) && !limit.negative?
+              return { success: true, seeded: [], count: 0 } if limit.zero?
+
               provider = knowledge_provider(client: apollo_client)
               return { success: false, error: 'Apollo unavailable', seeded: [], count: 0 } unless provider
 
-              response = fetch_patterns(provider: provider, query: query, limit: limit)
+              response = fetch_patterns(provider: provider, query: query, limit: limit, min_confidence: threshold)
               unless response[:success] == true && response[:entries].is_a?(Array)
                 return { success: false, error: response[:error] || 'retrieval not complete', seeded: [], count: 0 }
               end
@@ -31,7 +36,7 @@ module Legion
             seeded = []
 
             knowledge_entries.each do |entry|
-              pattern = eligible_pattern(entry: entry)
+              pattern = eligible_pattern(entry: entry, threshold: threshold)
               next unless pattern
               next if synapse_exists?(pattern[:source_function_id], pattern[:target_function_id])
 
@@ -40,7 +45,7 @@ module Legion
                 target_function_id: pattern[:target_function_id],
                 attention:          pattern[:attention],
                 transform:          pattern[:transform],
-                routing_strategy:   pattern[:routing_strategy] || 'direct',
+                routing_strategy:   pattern[:routing_strategy] || settings[:routing_strategy],
                 origin:             'seeded',
                 confidence:         Legion::Extensions::Synapse::Helpers::Confidence.starting_score(origin: :seeded),
                 status:             'active'
@@ -53,8 +58,8 @@ module Legion
 
           private
 
-          def eligible_pattern(entry:)
-            return unless entry[:confidence] && entry[:confidence] >= SEED_CONFIDENCE_THRESHOLD
+          def eligible_pattern(entry:, threshold:)
+            return unless entry[:confidence] && entry[:confidence] >= threshold
 
             pattern = parse_pattern(entry)
             return unless pattern.is_a?(Hash)

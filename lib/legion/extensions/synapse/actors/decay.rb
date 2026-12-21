@@ -12,7 +12,16 @@ module Legion
           include Legion::Settings::Helper
 
           def runner_class = self.class
-          def time = 3600
+
+          def time
+            interval = settings[:confidence][:decay_interval_seconds]
+            unless interval.is_a?(Numeric) && interval.real? && interval.finite? && interval.positive?
+              raise ArgumentError, 'extensions.synapse.confidence.decay_interval_seconds must be positive'
+            end
+
+            interval
+          end
+
           def use_runner? = false
           def check_subtask? = false
           def generate_task? = false

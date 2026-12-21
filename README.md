@@ -84,6 +84,8 @@ scoring.can_self_modify?(confidence: score) # => false
 | `unknown_origin_score` | 0.5 | Initial confidence from 0 to 1 for an unrecognized origin. This does not change the set of known origins or the neutral human-report estimate. |
 | `adjustments` | `success` +0.02, `failure` −0.05, `validation_failure` −0.03, `consecutive_bonus` +0.05 | Rewards and bonuses range from 0 to 1. Penalties range from −1 to 0. The final score stays between 0 and 1. |
 | `consecutive_bonus_threshold` | 50 | Nonnegative integer. The first bonus applies on the next consecutive success, by default the 51st. A failure resets the streak. |
+| `decay_interval_seconds` | 3600 | Frequency of the scheduled decay check. Confidence still decays per complete idle hour. |
+| `replay_trend_threshold` | 0.5 | Minimum confidence for an improving trend in dream replay. |
 | `decay_rate` | 0.998 | Multiplier from 0 to 1 per complete idle hour. Set to 1 to preserve the current score. |
 | `autonomy_thresholds` | `filter` 0.3, `transform` 0.6, `autonomous` 0.8 | Inclusive lower bounds satisfying `0 < filter < transform < autonomous <= 1`. |
 | `elevated_pain_threshold` | 0.3 | GAIA reports count active synapses below this value, from 0 to 1. This diagnostic threshold grants no permissions. |
@@ -126,18 +128,61 @@ The learning layer calls this helper locally. It has no runner, HTTP route,
 subscription or tool. It publishes no events and leaves task-routing
 confidence, autonomy and permissions unchanged.
 
-### Pain Signals
+### Routing and maintenance settings
 
-Downstream task failures propagate backward through the chain:
-- Each failure reduces confidence by 0.05 by default
-- 3+ consecutive failures trigger auto-revert to last known-good state (calls `revert` directly)
-- Extreme failure rates trigger dampening (homeostasis)
+All paths below are relative to `extensions.synapse`. Set only the keys you need.
+This example samples up to 250 completed child tasks, creates a route after five
+matching pairs, and previews eligible Apollo entries by default.
 
-### Homeostasis
+```json
+{
+  "extensions": {
+    "synapse": {
+      "crystallize": { "traffic_sample_limit": 250, "emergence_threshold": 5 },
+      "challenge": { "impact_weights": { "transform_mutation": 0.65 } },
+      "knowledge": { "publish": false }
+    }
+  }
+}
+```
 
-- **Spike detection**: Counts windows with throughput >3x baseline for 60+ seconds
-- **Drought detection**: Counts windows with zero throughput for 10x the average interval
-- **Baseline tracking**: Exponential moving average of signals/minute, bootstrapped from zero on the first traffic window; the homeostasis actor reports anomalies without changing status
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `routing_strategy` | `direct` | Strategy for new, wrapped and emergent routes, and seeded patterns without a strategy. Explicit choices take precedence. |
+| `crystallize.traffic_sample_limit` | 1000 | Maximum completed children to inspect. Zero disables automatic sampling. |
+| `crystallize.emergence_threshold` | 20 | Minimum occurrences of a function pair. A call can override it with `threshold:`. |
+| `pain.consecutive_failure_threshold` | 3 | Number of consecutive completed failures that triggers automatic reversion. Zero disables streak tracking and auto-revert. |
+| `pain.dampening_window_seconds` | 300 | How far back to count failed signals. Zero disables dampening. |
+| `pain.minimum_baseline_signals`, `pain.dampening_multiplier` | 5, 2 | Dampen when failures exceed the larger of expected signals in the window and the minimum, multiplied by the configured factor. |
+| `homeostasis.window_seconds`, `homeostasis.baseline_alpha` | 60, 0.1 | Convert the observed count to signals per minute and update the moving average. Zero window skips sampling. |
+| `homeostasis.spike_multiplier`, `homeostasis.spike_duration_seconds` | 3, 60 | Count a spike when throughput exceeds the scaled baseline for at least this long. |
+| `homeostasis.drought_multiplier` | 10 | Count a drought after this many expected intervals with no signals. |
+
+The host reads positive timer periods in seconds when it starts each actor.
+`crystallize.interval_seconds` defaults to 300, `homeostasis.interval_seconds`
+to 30, `blast_radius.interval_seconds` to 1800 and `challenge.interval_seconds`
+to 60. `proposals.proactive_interval` defaults to 300. The reporting windows for
+`signals_24h` and `mutations_1h` always match the units in their names.
+
+### Review and knowledge settings
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `proposals.minimum_sample_size` | 10 | Smallest nonempty sample eligible for analysis. |
+| `proposals.success_sample_limit`, `proposals.drift_sample_limit`, `proposals.routing_sample_limit` | 100, 50, 50 | Bound each analysis to the latest signals. Zero skips that analysis. Routing analysis currently logs a warning when enough signals exist. |
+| `proposals.pain_correlation_threshold`, `proposals.failure_context_limit` | 3, 10 | Trigger attention review after enough failures and bound the count shared with the reviewer. A zero threshold disables this trigger. |
+| `challenge.impact_weights` | `llm_transform` 0.7, `transform_mutation` 0.5, `attention_mutation` 0.6, `route_change` 0.8, `unknown` 0.5 | Weight each proposal type from 0 to 1. Partial overrides preserve the other weights. |
+| `challenge.minimum_baseline_throughput`, `challenge.maximum_throughput_factor`, `challenge.confidence_impact_scale` | 1, 2, 0.1 | Set the denominator floor and cap for observed impact, and the scale for estimated confidence impact. |
+| `challenge.outcome_observation_window`, `challenge.outcome_success_threshold` | 50, 0.7 | Grade applied proposals by the fraction of successful transformations. A zero window suspends grading. |
+| `challenge.challenger_history_limit`, `challenge.reasoning_limit` | 20, 200 | Limit the number of resolved reviews used to estimate trust and the characters retained from reviewer explanations. Zero history uses the starting confidence. |
+| `blast_radius.multipliers` | `low` 1, `med` 1.5, `high` 2, `critical` 3, `unknown` 1 | Scale proposal impact. HIGH and CRITICAL still require review even with a zero multiplier. |
+| `knowledge.promotion_confidence_threshold`, `knowledge.stability_hours`, `knowledge.publish` | 0.9, 24, true | Require sufficient confidence and an unchanged active route for this long. Set `knowledge.publish` to false to preview entries by default. |
+| `knowledge.seed_confidence_threshold`, `knowledge.query`, `knowledge.retrieval_limit` | 0.7, `synapse routing patterns`, 100 | Apply the same threshold to the Apollo query and returned patterns. Zero limit skips remote retrieval. |
+
+Each `blast_radius.thresholds` tier applies when any limit is exceeded.
+The defaults for `depth` and `downstream` are 1 and 3 for `med`, 3 and 10
+for `high`, and 5 and 25 for `critical`. The `throughput` limits for `high`
+and `critical` are 100 and 500 signals per minute. The highest matching tier wins.
 
 ## Runners
 
@@ -165,7 +210,7 @@ an AMQP producer publishing `synapse.evaluate` or `task.failed`.
 ### Pain
 `handle_pain(synapse_id:, task_id: nil, signal_id: nil, **)`
 
-Downstream failure handler. Task notifications must identify a correlated evaluation through `signal_id` or a unique `task_id`. Redelivery is neutral; uncorrelated task notifications return an error. Calls without either ID record a manual failure. Pending evaluations do not interrupt the completed-outcome failure streak. The outcome and confidence penalty commit together; three completed failures trigger reversion.
+Downstream failure handler. Task notifications must identify a correlated evaluation through `signal_id` or a unique `task_id`. Redelivery is neutral. Uncorrelated task notifications return an error. Calls without either ID record a manual failure. Pending evaluations do not interrupt the completed-outcome failure streak. The outcome and confidence penalty commit together. Three consecutive completed failures trigger reversion by default.
 
 ### Revert
 `revert(synapse_id:, to_version: nil, mutation_id: nil, trigger: 'pain', **)`
@@ -201,9 +246,9 @@ Aggregates stats: confidence, status, 24h signal count, success rate, last mutat
 
 `gaia_summary(**)` returns aggregate health; `gaia_reflection(**)` adds recent mutation information.
 
-`promote(synapse_id: nil, apollo_client: nil, publish: true, **)` publishes through the optional loaded `Legion::Apollo` client or an injected client implementing its `ingest`/`retrieve` API. Eligible synapses are active, have confidence at least 0.9, are at least 24 hours old, and have no mutations in the last 24 hours. `publish: false` previews `candidates`; candidates never count as published. `promoted` and `count` require a persisted entry ID or Apollo's persisted-duplicate result. Async responses appear only in `submitted`; they do not establish durable storage. Failures appear in `errors`, and unavailable Apollo returns an explicit error. Repeated identical content uses Apollo's content-hash deduplication; a changed snapshot is a new pattern.
+`promote(synapse_id: nil, apollo_client: nil, publish: true, **)` publishes through the optional loaded `Legion::Apollo` client or an injected client implementing its `ingest`/`retrieve` API. Under the default settings, eligible synapses are active, have confidence at least 0.9, are at least 24 hours old, and have no mutations in the last 24 hours. `publish: false` previews `candidates`. Candidates never count as published. `promoted` and `count` require a persisted entry ID or Apollo's persisted-duplicate result. Async responses appear only in `submitted`. They do not establish durable storage. Failures appear in `errors`, and unavailable Apollo returns an explicit error. Apollo deduplicates identical content by hash and treats a changed snapshot as a new pattern.
 
-`retrieve_and_seed(knowledge_entries: nil, apollo_client: nil, query: 'synapse routing patterns', limit: 100, **)` retrieves through Apollo before seeding. Supplying `knowledge_entries:` retains offline import support. Pending/failed queries create no synapses. Candidates require Apollo confidence of at least 0.7. New patterns carry the versioned `legion.synapse_pattern` marker inside preserved raw content, so Apollo's generic procedure/fact classification and summaries do not discard pattern identity. Unknown versions and invalid endpoint IDs are rejected; existing source/target pairs are skipped. Shared patterns require the same shared function catalog.
+`retrieve_and_seed(knowledge_entries: nil, apollo_client: nil, query: 'synapse routing patterns', limit: 100, **)` retrieves through Apollo before seeding. Supplying `knowledge_entries:` retains offline import support. Pending/failed queries create no synapses. Candidates require Apollo confidence of at least 0.7 by default. New patterns carry the versioned `legion.synapse_pattern` marker inside preserved raw content, so Apollo's generic procedure/fact classification and summaries do not discard pattern identity. Unknown versions and invalid endpoint IDs are rejected. Existing source/target pairs are skipped. Shared patterns require the same shared function catalog.
 
 Standalone clients can receive `apollo_client:` at construction. Synapse always requests global scope; Apollo installation, startup, authorization, and durable backend availability remain operator responsibilities.
 
@@ -305,11 +350,9 @@ Only active synapses with at least one complete hour since their most recent sig
 
 Configure `extensions.synapse.proposals` and `extensions.synapse.challenge` using symbol keys through `Legion::Settings` (JSON configuration keys are normalized by the loader). Defaults are exposed by `Legion::Extensions::Synapse.default_settings`. Standalone clients use the same settings and defaults. Migrate the former top-level `lex-synapse` section to `extensions.synapse`; that legacy path is no longer read.
 
-The proposal timer reads `extensions.synapse.proposals.proactive_interval` in seconds
-at startup. Its default is 300. Set `extensions.synapse.proposals.max_per_run` to
-zero to suppress new proactive proposals while keeping reactive evaluation enabled.
+Set `extensions.synapse.proposals.max_per_run` to zero to suppress new proactive proposals while keeping reactive evaluation enabled. Set `extensions.synapse.challenge.max_per_cycle` to zero to suspend challenge cycles.
 
-Scheduled crystallization samples the latest 1000 completed child tasks through `Legion::Data::Model::Task` and groups their parent/child function IDs. At least 20 sampled edges are required for an observing emergent synapse. Failed or pending children do not count. Existing function pairs are skipped on later cycles. Standalone callers may still supply `signal_pairs:` explicitly; an empty array disables collection for that call.
+By default, scheduled crystallization samples the latest 1000 completed child tasks through `Legion::Data::Model::Task` and groups their parent/child function IDs. At least 20 sampled edges are required for an observing emergent synapse. Failed or pending children do not count. Existing function pairs are skipped on later cycles. Standalone callers can supply `signal_pairs:` explicitly. An empty array disables collection for that call.
 
 Transform proposals resolve numeric target function IDs through the shared function/runner/extension catalog to registered tool input schemas. If no rich schema is registered, recorded keyword signatures supply property names and required arguments without inventing types. Standalone databases without the host catalog use an empty target schema.
 

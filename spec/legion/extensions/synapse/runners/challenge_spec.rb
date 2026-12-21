@@ -169,6 +169,13 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
       )
     end
 
+    it 'leaves reviews unresolved when the observation window is zero' do
+      settings_default[:outcome_observation_window] = 0
+      expect(runner.resolve_challenge_outcomes(proposal_id: proposal.id)).to include(success: false, error: 'outcome review disabled')
+      expect(runner.run_challenge_cycle[:resolved]).to eq(0)
+      expect(runner.challenges(proposal_id: proposal.id).first.outcome).to be_nil
+    end
+
     it 'marks challenger correct when proposal improved outcomes' do
       55.times do
         Legion::Data::Model::Synapse::SynapseSignal.create(
@@ -258,7 +265,16 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
       end
 
       expect(runner.send(:rolling_llm_confidence)).to be_within(0.001).of(0.466)
+      settings_default.merge!(challenger_history_limit: 0, challenger_starting_confidence: 0.25)
+      expect(runner.send(:rolling_llm_confidence)).to eq(0.25)
     end
+  end
+
+  it 'does not claim a pending proposal when the configured cycle limit is zero' do
+    settings_default[:max_per_cycle] = 0
+    proposal
+    expect(runner.run_challenge_cycle).to include(challenged: 0, applied: 0, deferred: 0, resolved: 0)
+    expect(proposal.refresh.challenge_state).to be_nil
   end
 
   describe 'when challenge is disabled' do

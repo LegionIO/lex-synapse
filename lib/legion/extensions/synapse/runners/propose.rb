@@ -15,8 +15,6 @@ module Legion
           include Legion::Settings::Helper
           include Legion::Logging::Helper
 
-          PAIN_CORRELATION_THRESHOLD = 3
-
           def propose_reactive(synapse:, payload:, signal_id:, attention_result:, transform_result:,
                                transformer_client: nil, **)
             return { proposals: [] } unless Legion::Extensions::Synapse::Helpers::Proposals.reactive?
@@ -33,7 +31,7 @@ module Legion
             end
 
             # Trigger 3: Pain correlation — attention passed but recent downstream failures
-            proposals << propose_attention_adjustment(synapse, payload, signal_id, transformer_client) if attention_result[:passed] && pain_pattern?(synapse)
+            proposals << propose_attention_adjustment(synapse, payload, signal_id, transformer_client) if attention_result[:passed]
 
             { proposals: proposals.compact }
           end
@@ -107,23 +105,34 @@ module Legion
           end
 
           def propose_attention_adjustment(synapse, payload, signal_id, transformer_client)
-            recent_failures = recent_failed_signals(synapse, 10)
+            threshold = settings[:proposals][:pain_correlation_threshold]
+            return unless threshold.positive?
+
+            context_limit = settings[:proposals][:failure_context_limit]
+            failures = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id, downstream_outcome: 'failed')
+                                                                  .order(Sequel.desc(:id)).limit([threshold, context_limit].max).count
+            return if failures < threshold
+
+            recent_failures = [failures, context_limit].min
             prompt = build_attention_prompt(synapse.attention, payload, recent_failures)
 
             llm_result = call_llm(transformer_client, prompt)
             create_proposal(
               synapse: synapse, signal_id: signal_id, proposal_type: 'attention_mutation',
               trigger: 'reactive',
-              inputs: Legion::JSON.dump({ current_attention: synapse.attention, recent_failures: recent_failures.size }),
+              inputs: Legion::JSON.dump({ current_attention: synapse.attention, recent_failures: recent_failures }),
               output: llm_result[:output],
-              rationale: "#{recent_failures.size} recent downstream failures despite attention passing"
+              rationale: "#{recent_failures} recent downstream failures despite attention passing"
             )
           end
 
           def analyze_success_rate(synapse)
             threshold = settings[:proposals][:success_rate_threshold]
-            signals = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).order(Sequel.desc(:id)).limit(100).all
-            return nil if signals.size < 10
+            limit = settings[:proposals][:success_sample_limit]
+            return unless limit.positive?
+
+            signals = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).order(Sequel.desc(:id)).limit(limit).all
+            return if signals.empty? || signals.size < settings[:proposals][:minimum_sample_size]
 
             success_count = signals.count(&:transform_success)
             rate = success_count.to_f / signals.size
@@ -143,8 +152,11 @@ module Legion
             return nil if synapse.transform.nil? || synapse.transform.to_s.strip.empty?
 
             drift_threshold = settings[:proposals][:payload_drift_threshold]
-            signals = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).order(Sequel.desc(:id)).limit(50).all
-            return nil if signals.size < 10
+            limit = settings[:proposals][:drift_sample_limit]
+            return unless limit.positive?
+
+            signals = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).order(Sequel.desc(:id)).limit(limit).all
+            return if signals.empty? || signals.size < settings[:proposals][:minimum_sample_size]
 
             failed = signals.count { |s| !s.transform_success }
             drift_rate = failed.to_f / signals.size
@@ -163,23 +175,15 @@ module Legion
           def analyze_routing(synapse)
             return nil if dedup_exists?(synapse.id, 'route_change', 'proactive')
 
-            signals = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).order(Sequel.desc(:id)).limit(50).all
-            return nil if signals.size < 10
+            limit = settings[:proposals][:routing_sample_limit]
+            return unless limit.positive?
+
+            signals = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).order(Sequel.desc(:id)).limit(limit).all
+            return if signals.empty? || signals.size < settings[:proposals][:minimum_sample_size]
 
             # TODO: implement routing analysis (e.g. detect latency patterns that suggest a better route)
             log.warn("analyze_routing: no routing analysis implemented for synapse #{synapse.id}")
             nil
-          end
-
-          def pain_pattern?(synapse)
-            recent = recent_failed_signals(synapse, 20)
-            recent.size >= PAIN_CORRELATION_THRESHOLD
-          end
-
-          def recent_failed_signals(synapse, limit)
-            Legion::Data::Model::Synapse::SynapseSignal.where(
-              synapse_id: synapse.id, downstream_outcome: 'failed'
-            ).order(Sequel.desc(:id)).limit(limit).all
           end
 
           def dedup_exists?(synapse_id, proposal_type, trigger)
@@ -261,7 +265,7 @@ module Legion
           def build_attention_prompt(current_attention, payload, recent_failures)
             "The current attention rules are: #{current_attention}. " \
               "Recent payload example: #{Legion::JSON.dump(payload)}. " \
-              "There have been #{recent_failures.size} downstream failures despite attention passing. " \
+              "There have been #{recent_failures} downstream failures despite attention passing. " \
               'Suggest refined attention rules as a JSON condition object. Return only JSON.'
           end
         end

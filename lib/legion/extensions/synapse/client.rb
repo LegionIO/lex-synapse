@@ -58,7 +58,7 @@ module Legion
         end
 
         def create(source_function_id:, target_function_id:, attention: nil, transform: nil,
-                   routing_strategy: 'direct', origin: 'explicit', relationship_id: nil, **)
+                   routing_strategy: settings[:routing_strategy], origin: 'explicit', relationship_id: nil, **)
           Legion::Data::Model::Synapse::Synapse.create(
             source_function_id: source_function_id,
             target_function_id: target_function_id,

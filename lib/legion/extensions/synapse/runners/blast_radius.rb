@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/logging/helper'
+require 'legion/extensions/synapse/settings'
 require 'legion/extensions/synapse/data'
 
 module Legion
@@ -8,6 +9,7 @@ module Legion
     module Synapse
       module Runners
         module BlastRadius
+          include Legion::Settings::Helper
           include Legion::Data::Helper
           include Legion::Logging::Helper
 
@@ -15,13 +17,6 @@ module Legion
           TIER_HIGH     = 'HIGH'
           TIER_MED      = 'MED'
           TIER_LOW      = 'LOW'
-
-          BLAST_MULTIPLIERS = {
-            TIER_LOW      => 1.0,
-            TIER_MED      => 1.5,
-            TIER_HIGH     => 2.0,
-            TIER_CRITICAL => 3.0
-          }.freeze
 
           def compute(**)
             return { success: false, error: 'data unavailable' } unless data_connected?
@@ -64,7 +59,9 @@ module Legion
           end
 
           def blast_multiplier_for(blast_radius_tier)
-            BLAST_MULTIPLIERS.fetch(blast_radius_tier.to_s.upcase, 1.0)
+            tier = blast_radius_tier.to_s.upcase
+            key = [TIER_LOW, TIER_MED, TIER_HIGH, TIER_CRITICAL].include?(tier) ? tier.downcase.to_sym : :unknown
+            settings[:blast_radius][:multipliers][key]
           end
 
           def requires_llm_review?(blast_radius_tier)
@@ -114,11 +111,13 @@ module Legion
           end
 
           def classify_tier(depth:, downstream:, throughput:)
-            if depth > 5 || downstream > 25 || throughput > 500
+            limits = settings[:blast_radius][:thresholds]
+            critical, high, med = limits.values_at(:critical, :high, :med)
+            if depth > critical[:depth] || downstream > critical[:downstream] || throughput > critical[:throughput]
               TIER_CRITICAL
-            elsif depth > 3 || downstream > 10 || throughput > 100
+            elsif depth > high[:depth] || downstream > high[:downstream] || throughput > high[:throughput]
               TIER_HIGH
-            elsif depth > 1 || downstream > 3
+            elsif depth > med[:depth] || downstream > med[:downstream]
               TIER_MED
             else
               TIER_LOW

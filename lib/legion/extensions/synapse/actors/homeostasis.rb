@@ -9,9 +9,19 @@ module Legion
       module Actor
         class Homeostasis < Legion::Extensions::Actors::Every
           include Legion::Data::Helper
+          include Legion::Settings::Helper
 
           def runner_class = self.class
-          def time = 30
+
+          def time
+            interval = settings[:homeostasis][:interval_seconds]
+            unless interval.is_a?(Numeric) && interval.real? && interval.finite? && interval.positive?
+              raise ArgumentError, 'extensions.synapse.homeostasis.interval_seconds must be positive'
+            end
+
+            interval
+          end
+
           def use_runner? = false
           def check_subtask? = false
           def generate_task? = false
@@ -21,12 +31,14 @@ module Legion
 
             results = { spikes: 0, droughts: 0, updated: 0 }
 
-            cutoff = Time.now - 60
-            window_seconds = 60.0
+            window_seconds = settings[:homeostasis][:window_seconds]
+            return results unless window_seconds.positive?
+
+            cutoff = Time.now - window_seconds
             signal_model = Legion::Data::Model::Synapse::SynapseSignal
             synapse_model = Legion::Data::Model::Synapse::Synapse
 
-            # Single query: count signals per synapse in the last 60s window
+            # Count signals for the entire window in one query.
             signal_counts = signal_model.where { created_at > cutoff }
                                         .group_and_count(:synapse_id)
                                         .as_hash(:synapse_id, :count)

@@ -8,6 +8,8 @@ module Legion
     module Synapse
       module Runners
         module Dream
+          include Legion::Settings::Helper
+
           def dream_replay(synapse_id: nil, **)
             synapses = if synapse_id
                          s = Legion::Data::Model::Synapse::Synapse[synapse_id]
@@ -52,6 +54,8 @@ module Legion
 
           def replay_mutations(synapse)
             mutations = Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).order(:version).all
+            threshold = settings[:confidence][:replay_trend_threshold]
+            Legion::Extensions::Synapse::Helpers::Confidence.validate_score!(name: :replay_trend_threshold, value: threshold)
             timeline = mutations.map do |m|
               {
                 version:       m.version,
@@ -70,7 +74,7 @@ module Legion
               mutation_count:  mutations.size,
               timeline:        timeline,
               reverts:         mutations.count { |m| m.outcome == 'reverted' },
-              net_trend:       synapse.confidence >= 0.5 ? :improving : :declining
+              net_trend:       synapse.confidence >= threshold ? :improving : :declining
             }
           end
 

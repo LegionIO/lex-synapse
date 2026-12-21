@@ -1,10 +1,11 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'legion/extensions/synapse/client'
 require 'legion/extensions/synapse/runners/crystallize'
 
 RSpec.describe Legion::Extensions::Synapse::Runners::Crystallize do
-  subject(:crystallizer) { Object.new.extend(described_class) }
+  subject(:crystallizer) { Legion::Extensions::Synapse::Client.new }
 
   after do
     Legion::Data::Model::Synapse::Synapse.where(origin: 'emergent').delete
@@ -38,9 +39,18 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Crystallize do
       expect(crystallizer.crystallize[:count]).to eq(0)
     end
 
+    it 'skips the host query when sampling is disabled' do
+      Legion::Settings.with_overlay(extensions: { synapse: { crystallize: { traffic_sample_limit: 0 } } }) do
+        expect(Legion::Data::Model::Task).not_to receive(:where)
+        expect(crystallizer.crystallize[:count]).to eq(0)
+      end
+    end
+
     it 'bounds collection to the latest completed children' do
-      stub_const('Legion::Extensions::Synapse::Runners::Crystallize::TRAFFIC_SAMPLE_LIMIT', 19)
-      expect(crystallizer.crystallize[:count]).to eq(0)
+      Legion::Settings.with_overlay(extensions: { synapse: { crystallize: { traffic_sample_limit: 19 } } }) do
+        expect(crystallizer.crystallize[:count]).to eq(0)
+        expect(crystallizer.crystallize(threshold: 19)[:count]).to eq(1)
+      end
     end
   end
 

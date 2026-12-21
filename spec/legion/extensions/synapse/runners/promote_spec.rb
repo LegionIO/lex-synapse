@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'legion/extensions/synapse/client'
 require 'legion/extensions/synapse/runners/promote'
 
 RSpec.describe Legion::Extensions::Synapse::Runners::Promote do
@@ -10,7 +11,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Promote do
     allow(promoter).to receive(:knowledge_provider).and_return(apollo)
   end
 
-  subject(:promoter) { Object.new.extend(described_class) }
+  subject(:promoter) { Legion::Extensions::Synapse::Client.new }
 
   def make_synapse(confidence: 0.95, status: 'active', origin: 'explicit')
     Legion::Data::Model::Synapse::Synapse.create(

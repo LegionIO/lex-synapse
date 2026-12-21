@@ -1,11 +1,12 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'legion/extensions/synapse/client'
 require 'legion/extensions/synapse/runners/pain'
 require 'legion/extensions/synapse/runners/revert'
 
 RSpec.describe Legion::Extensions::Synapse::Runners::Pain do
-  subject(:handler) { Object.new.extend(described_class) }
+  subject(:handler) { Legion::Extensions::Synapse::Client.new }
 
   let(:synapse) do
     Legion::Data::Model::Synapse::Synapse.create(

@@ -8,6 +8,8 @@ module Legion
     module Synapse
       module Helpers
         module RelationshipWrapper
+          extend Legion::Settings::Helper
+
           class << self
             def wrap(relationship)
               existing = Legion::Data::Model::Synapse::Synapse.where(relationship_id: relationship[:id]).first
@@ -19,7 +21,7 @@ module Legion
                 relationship_id:    relationship[:id],
                 attention:          relationship[:conditions],
                 transform:          relationship[:transformation],
-                routing_strategy:   'direct',
+                routing_strategy:   settings[:routing_strategy],
                 origin:             'explicit',
                 confidence:         Legion::Extensions::Synapse::Helpers::Confidence.starting_score(origin: :explicit),
                 status:             'active'

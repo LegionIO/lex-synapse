@@ -17,9 +17,9 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::Challenge do
       expect(described_class::VALID_OUTCOMES).to contain_exactly('correct', 'incorrect')
     end
 
-    it 'defines IMPACT_WEIGHTS' do
-      expect(described_class::IMPACT_WEIGHTS).to include(
-        'llm_transform' => 0.7, 'route_change' => 0.8
+    it 'registers a default impact weight for every proposal type' do
+      expect(described_class.settings[:challenge][:impact_weights]).to eq(
+        llm_transform: 0.7, route_change: 0.8, attention_mutation: 0.6, transform_mutation: 0.5, unknown: 0.5
       )
     end
 
