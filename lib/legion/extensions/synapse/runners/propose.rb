@@ -17,9 +17,17 @@ module Legion
 
           def propose_reactive(synapse:, payload:, signal_id:, attention_result:, transform_result:,
                                transformer_client: nil, **)
-            return { proposals: [] } unless Legion::Extensions::Synapse::Helpers::Proposals.reactive?
-            return { proposals: [] } unless transformer_client
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
+            unless Legion::Extensions::Synapse::Helpers::Proposals.reactive?
+              log.debug('propose_reactive skipped reason=disabled')
+              return { proposals: [] }
+            end
+            unless transformer_client
+              log.warn("propose_reactive skipped reason=transformer_unavailable signal_id=#{signal_id}")
+              return { proposals: [] }
+            end
 
+            log.debug { "propose_reactive synapse_id=#{synapse.id} signal_id=#{signal_id} transform_success=#{transform_result[:success]}" }
             proposals = []
 
             # Trigger 1: No transform template exists
@@ -33,13 +41,21 @@ module Legion
             # Trigger 3: Pain correlation — attention passed but recent downstream failures
             proposals << propose_attention_adjustment(synapse, payload, signal_id, transformer_client) if attention_result[:passed]
 
-            { proposals: proposals.compact }
+            results = proposals.compact
+            elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
+            log.info("propose_reactive synapse_id=#{synapse.id} proposals=#{results.size} duration_ms=#{elapsed}")
+            { proposals: results }
           end
 
           def propose_proactive(**)
-            return { proposals: [] } unless Legion::Extensions::Synapse::Helpers::Proposals.proactive?
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
+            unless Legion::Extensions::Synapse::Helpers::Proposals.proactive?
+              log.debug('propose_proactive skipped reason=disabled')
+              return { proposals: [] }
+            end
 
             max_per_run = settings[:proposals][:max_per_run]
+            log.debug { "propose_proactive limit=#{max_per_run}" }
             return { proposals: [] } unless max_per_run.positive?
 
             all_proposals = []
@@ -68,6 +84,12 @@ module Legion
               end
             end
 
+            elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
+            if all_proposals.empty?
+              log.debug { "propose_proactive no candidates duration_ms=#{elapsed}" }
+            else
+              log.info("propose_proactive proposals=#{all_proposals.size} duration_ms=#{elapsed}")
+            end
             { proposals: all_proposals }
           end
 
@@ -196,7 +218,7 @@ module Legion
           end
 
           def create_proposal(synapse:, signal_id:, proposal_type:, trigger:, inputs:, output:, rationale:)
-            Legion::Data::Model::Synapse::SynapseProposal.create(
+            proposal = Legion::Data::Model::Synapse::SynapseProposal.create(
               synapse_id:    synapse.id,
               signal_id:     signal_id,
               proposal_type: proposal_type,
@@ -206,15 +228,21 @@ module Legion
               rationale:     rationale,
               status:        'pending'
             )
+            log.debug { "proposal created id=#{proposal.id} synapse_id=#{synapse.id} trigger=#{trigger} type=#{proposal_type}" }
+            proposal
           end
 
           def call_llm(transformer_client, prompt)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             return { output: nil } unless transformer_client
 
             engine_options = settings[:proposals][:llm_engine_options]
             result = transformer_client.transform(
               transformation: prompt, payload: {}, engine: :llm, engine_options: engine_options
             )
+            elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
+            log.debug { "proposal transform success=#{result[:success]} duration_ms=#{elapsed}" }
+            log.warn("proposal transform failed duration_ms=#{elapsed}") unless result[:success]
             { output: result[:success] ? Legion::JSON.dump(result[:result]) : nil }
           rescue StandardError => e
             raise if e.is_a?(NoMethodError) || e.is_a?(ArgumentError) || e.is_a?(TypeError)

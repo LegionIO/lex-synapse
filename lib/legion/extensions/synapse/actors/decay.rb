@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+
 require 'legion/extensions/synapse/data'
 require 'legion/extensions/synapse/helpers/confidence'
 
@@ -8,6 +10,7 @@ module Legion
     module Synapse
       module Actor
         class Decay < Legion::Extensions::Actors::Every
+          include Legion::Logging::Helper
           include Legion::Data::Helper
           include Legion::Settings::Helper
 
@@ -16,9 +19,11 @@ module Legion
           def time
             interval = settings[:confidence][:decay_interval_seconds]
             unless interval.is_a?(Numeric) && interval.real? && interval.finite? && interval.positive?
+              log.warn("decay invalid interval_seconds=#{interval}")
               raise ArgumentError, 'extensions.synapse.confidence.decay_interval_seconds must be positive'
             end
 
+            log.debug { "decay interval_seconds=#{interval}" }
             interval
           end
 
@@ -27,7 +32,11 @@ module Legion
           def generate_task? = false
 
           def action(now: Time.now, **)
-            return { status: :skipped, reason: :no_data } unless data_connected?
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
+            unless data_connected?
+              log.warn('decay skipped reason=no_data')
+              return { status: :skipped, reason: :no_data }
+            end
 
             model = Legion::Data::Model::Synapse::Synapse
             signals = Legion::Data::Model::Synapse::SynapseSignal
@@ -48,6 +57,12 @@ module Legion
               decayed += changed if synapse.confidence.positive?
             end
 
+            elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
+            if decayed.positive?
+              log.info("decay updated=#{decayed} rate=#{rate} duration_ms=#{elapsed}")
+            else
+              log.debug { "decay no eligible routes duration_ms=#{elapsed}" }
+            end
             { decayed: decayed }
           end
         end

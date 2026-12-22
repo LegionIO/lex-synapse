@@ -33,6 +33,25 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Evaluate do
   end
 
   describe '#evaluate' do
+    it 'reports evaluation and timing without claiming a downstream outcome' do
+      expect(evaluator.log).to receive(:info).with(
+        /evaluate synapse_id=#{synapse.id} signal_id=\d+ mode=transform passed=true transformed=false success=true duration_ms=\d+/
+      )
+      evaluation = evaluator.evaluate(synapse_id: synapse.id)
+      signal = Legion::Data::Model::Synapse::SynapseSignal[evaluation.fetch(:signal_id)]
+      expect(signal.downstream_outcome).to be_nil
+    end
+
+    it 'warns on a missing conditioner without creating a signal or changing the response' do
+      synapse.update(attention: '{"field":"value"}')
+      allow(evaluator.log).to receive(:debug)
+      expect(evaluator.log).to receive(:warn).with(/evaluate unavailable mode=transform reason=conditioner unavailable/)
+      expect(evaluator.log).not_to receive(:info)
+      result = evaluator.evaluate(synapse_id: synapse.id)
+      expect(result).to include(success: false, passed: false, error: 'conditioner unavailable')
+      expect(result).not_to have_key(:signal_id)
+    end
+
     context 'at capability thresholds' do
       { 0.3 => :filter, 0.6 => :transform, 0.8 => :autonomous }.each do |confidence, mode|
         it "reports #{mode} at #{confidence} while enforcing attention" do

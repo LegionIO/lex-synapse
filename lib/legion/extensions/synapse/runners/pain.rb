@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+
 require 'legion/extensions/synapse/helpers/confidence'
 require 'legion/extensions/synapse/data'
 require 'legion/extensions/synapse/runners/revert'
@@ -9,22 +11,34 @@ module Legion
     module Synapse
       module Runners
         module Pain
+          include Legion::Logging::Helper
           include Legion::Settings::Helper
           include Legion::Extensions::Synapse::Runners::Revert
 
           def handle_pain(synapse_id:, task_id: nil, signal_id: nil, **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
-            return { success: false, error: 'synapse not found' } unless synapse
+            unless synapse
+              log.warn("#{__method__} rejected synapse_id=#{synapse_id} reason=not_found")
+              return { success: false, error: 'synapse not found' }
+            end
 
+            log.debug { "handle_pain synapse_id=#{synapse_id} task_id=#{task_id} signal_id=#{signal_id}" }
             correlation = resolve_failure_signal(synapse: synapse, task_id: task_id, signal_id: signal_id)
-            return correlation if correlation[:error]
+            if correlation[:error]
+              log.warn("handle_pain rejected synapse_id=#{synapse_id} reason=#{correlation[:error]}")
+              return correlation
+            end
 
             task_id = correlation[:task_id]
             signal_id = correlation[:signal_id]
 
             # Claim the outcome and its penalty together; revert runs after this transaction.
             new_confidence = record_failure(synapse: synapse, task_id: task_id, signal_id: signal_id)
-            return { success: true, duplicate: true } unless new_confidence
+            unless new_confidence
+              log.debug("handle_pain duplicate signal_id=#{signal_id} task_id=#{task_id}")
+              return { success: true, duplicate: true }
+            end
 
             threshold = settings[:pain][:consecutive_failure_threshold]
             consecutive = count_consecutive_failures(synapse: synapse, limit: threshold)
@@ -32,6 +46,7 @@ module Legion
             result = { success: true, confidence: new_confidence, consecutive_failures: consecutive }
 
             if threshold.positive? && consecutive >= threshold
+              log.warn("handle_pain reverting synapse_id=#{synapse_id} failures=#{consecutive} threshold=#{threshold}")
               result[:action] = :auto_revert
               revert_result = revert(synapse_id: synapse_id, trigger: 'pain')
               result[:reverted] = revert_result[:success] == true
@@ -49,9 +64,13 @@ module Legion
             # Dampen if failure rate is extreme
             if should_dampen_from_pain?(synapse)
               synapse.update(status: 'dampened')
+              log.warn("handle_pain dampened synapse_id=#{synapse_id} failures=#{consecutive}")
               result[:dampened] = true
             end
 
+            elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
+            log.info("handle_pain synapse_id=#{synapse_id} confidence=#{new_confidence} mode=#{new_mode} " \
+                     "consecutive=#{consecutive} reverted=#{result[:reverted] == true} duration_ms=#{elapsed}")
             result
           end
 

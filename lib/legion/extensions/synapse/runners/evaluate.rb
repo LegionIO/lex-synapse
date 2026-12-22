@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+
 require 'legion/extensions/synapse/helpers/confidence'
 require 'legion/extensions/synapse/helpers/proposals'
 require 'legion/extensions/synapse/data'
@@ -10,12 +12,17 @@ module Legion
     module Synapse
       module Runners
         module Evaluate
+          include Legion::Logging::Helper
           include Legion::Extensions::Synapse::Runners::Propose
 
           def evaluate(synapse_id:, payload: {}, conditioner_client: nil, transformer_client: nil, **)
             synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
-            return { success: false, error: 'synapse not found' } unless synapse
+            unless synapse
+              log.warn("#{__method__} rejected synapse_id=#{synapse_id} reason=not_found")
+              return { success: false, error: 'synapse not found' }
+            end
             unless Legion::Extensions::Synapse::Helpers::Confidence::EVALUABLE_STATUSES.include?(synapse.status)
+              log.debug { "evaluate blocked synapse_id=#{synapse_id} status=#{synapse.status}" }
               return { success: false, error: 'synapse not active' }
             end
 
@@ -26,9 +33,11 @@ module Legion
             promotion_threshold = settings[:confidence][:autonomy_thresholds][:autonomous]
             start_time = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond)
 
+            log.debug { "evaluate synapse_id=#{synapse.id} confidence=#{initial_confidence} mode=#{mode}" }
             # Step 1: Attention check
             attention_result = check_attention(synapse, payload, mode, conditioner_client)
             # Unavailable execution is not evidence for confidence or proposal learning.
+            log.debug { "evaluate attention measured=#{attention_result[:observed_passed]} passed=#{attention_result[:passed]}" }
             if attention_result[:unavailable]
               return unavailable_result(mode: mode, payload: payload, passed: attention_result[:passed], error: attention_result[:error],
                                         start_time: start_time)
@@ -66,23 +75,33 @@ module Legion
               )
             end
 
-            {
-              success:     transform_result[:success],
-              mode:        mode,
-              passed:      attention_result[:passed],
-              transformed: transform_result[:transformed] == true,
-              result:      transform_result[:result],
-              latency_ms:  elapsed,
-              signal_id:   signal_record.id
-            }
+            evaluated_result(synapse_id: synapse.id, signal_id: signal_record.id, mode: mode, passed: attention_result[:passed],
+                             transform: transform_result, elapsed: elapsed, start_time: start_time)
           end
 
           private
 
+          def evaluated_result(synapse_id:, signal_id:, mode:, passed:, transform:, elapsed:, start_time:)
+            duration = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - start_time
+            log.info("evaluate synapse_id=#{synapse_id} signal_id=#{signal_id} mode=#{mode} passed=#{passed} " \
+                     "transformed=#{transform[:transformed] == true} success=#{transform[:success]} duration_ms=#{duration}")
+            {
+              success:     transform[:success],
+              mode:        mode,
+              passed:      passed,
+              transformed: transform[:transformed] == true,
+              result:      transform[:result],
+              latency_ms:  elapsed,
+              signal_id:   signal_id
+            }
+          end
+
           def unavailable_result(mode:, payload:, passed:, error:, start_time:)
+            elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - start_time
+            log.warn("evaluate unavailable mode=#{mode} reason=#{error} passed=#{passed} duration_ms=#{elapsed}")
             {
               success: mode == :observe, mode: mode, passed: passed, transformed: false,
-              result: payload, error: error, latency_ms: ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - start_time
+              result: payload, error: error, latency_ms: elapsed
             }
           end
 
@@ -118,6 +137,7 @@ module Legion
             if result[:success]
               { success: true, transformed: true, result: result[:result] }
             else
+              log.warn("evaluate rejected transform synapse_id=#{synapse.id} reason=validation_failed")
               Legion::Extensions::Synapse::Helpers::Confidence.adjust_persisted(synapse: synapse, event: :validation_failure)
               { success: false, result: payload, error: result[:errors], validation_failure: true }
             end

@@ -23,25 +23,39 @@ module Legion
           include Legion::Extensions::Synapse::Runners::BlastRadius
 
           def pending_challenges(**)
-            Legion::Data::Model::Synapse::SynapseProposal.where(status: 'pending')
-                                                         .where(Sequel.|({ challenge_state: nil }, { challenge_state: 'deferred' }))
-                                                         .where(Sequel.|({ next_review_at: nil }, Sequel[:next_review_at] <= Time.now))
-                                                         .order(Sequel.case({ { challenge_state: nil } => 0 }, 1), Sequel.asc(:id)).all
+            pending = Legion::Data::Model::Synapse::SynapseProposal.where(status: 'pending')
+                                                                   .where(Sequel.|({ challenge_state: nil }, { challenge_state: 'deferred' }))
+                                                                   .where(Sequel.|({ next_review_at: nil }, Sequel[:next_review_at] <= Time.now))
+                                                                   .order(Sequel.case({ { challenge_state: nil } => 0 }, 1), Sequel.asc(:id)).all
+            log.debug { "pending_challenges due=#{pending.size}" }
+            pending
           end
 
           def challenge_proposal(proposal_id:, transformer_client: nil, **)
-            return { success: true, skipped: true } unless settings[:challenge][:enabled] == true
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
+            unless settings[:challenge][:enabled] == true
+              log.debug('challenge_proposal skipped reason=disabled')
+              return { success: true, skipped: true }
+            end
 
             proposal = Legion::Data::Model::Synapse::SynapseProposal[proposal_id]
-            return { success: false, error: 'proposal not found' } unless proposal
+            unless proposal
+              log.warn("#{__method__} rejected proposal_id=#{proposal_id} reason=not_found")
+              return { success: false, error: 'proposal not found' }
+            end
 
             challengeable = proposal.status == 'pending' && [nil, 'deferred'].include?(proposal.challenge_state)
+            log.debug { "challenge_proposal proposal_id=#{proposal_id} eligible=#{challengeable} status=#{proposal.status}" }
             return { success: false, error: 'proposal not challengeable' } unless challengeable
 
             synapse = Legion::Data::Model::Synapse::Synapse[proposal.synapse_id]
-            return { success: false, error: 'synapse not found' } unless synapse
+            unless synapse
+              log.warn("#{__method__} rejected proposal_id=#{proposal_id} reason=missing_synapse")
+              return { success: false, error: 'synapse not found' }
+            end
 
             if proposal.next_review_at && proposal.next_review_at > Time.now
+              log.debug { "challenge_proposal waiting proposal_id=#{proposal_id} next_review_at=#{proposal.next_review_at}" }
               return { success: false, deferred: true, proposal_id: proposal.id, reason: :review_backoff }
             end
 
@@ -54,6 +68,7 @@ module Legion
             proposal.refresh
             proposal.update(impact_score: impact, estimated_confidence_impact: confidence_impact)
 
+            log.debug { "challenge_proposal proposal_id=#{proposal_id} impact=#{impact} blast_radius=#{synapse.blast_radius}" }
             if review_required?(impact: impact, synapse: synapse)
               return defer_review(proposal: proposal, reason: :reviewer_unavailable) unless transformer_client
 
@@ -62,12 +77,19 @@ module Legion
             end
 
             conflict_check(proposal)
-            aggregate_challenges(proposal)
+            result = aggregate_challenges(proposal)
+            elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
+            log.info("challenge_proposal proposal_id=#{proposal_id} decision=#{result[:decision]} score=#{result[:challenge_score]} duration_ms=#{elapsed}")
+            result
           end
 
           def resolve_challenge_outcomes(proposal_id:, **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             proposal = Legion::Data::Model::Synapse::SynapseProposal[proposal_id]
-            return { success: false, error: 'proposal not found' } unless proposal
+            unless proposal
+              log.warn("#{__method__} rejected proposal_id=#{proposal_id} reason=not_found")
+              return { success: false, error: 'proposal not found' }
+            end
             return { success: false, error: 'proposal not applied' } unless proposal.status == 'applied'
 
             window = settings[:challenge][:outcome_observation_window]
@@ -75,6 +97,7 @@ module Legion
 
             signals = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: proposal.synapse_id)
                                                                  .order(Sequel.desc(:id)).limit(window).all
+            log.debug { "resolve_challenge_outcomes proposal_id=#{proposal_id} signals=#{signals.size} required=#{window}" }
             return { success: false, error: 'insufficient signals' } if signals.size < window
 
             success_rate = signals.count(&:transform_success).to_f / signals.size
@@ -94,17 +117,31 @@ module Legion
               challenge.update(outcome: outcome, challenger_confidence: new_conf, resolved_at: Time.now)
             end
 
+            elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
+            log.info("resolve_challenge_outcomes proposal_id=#{proposal_id} resolved=#{challenges.size} success_rate=#{success_rate} duration_ms=#{elapsed}")
             { success: true, proposal_id: proposal_id, success_rate: success_rate, resolved: challenges.size }
           end
 
           def apply_proposal(proposal_id:, **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             proposal = Legion::Data::Model::Synapse::SynapseProposal[proposal_id]
-            return { success: false, error: 'proposal not found' } unless proposal
+            unless proposal
+              log.warn("#{__method__} rejected proposal_id=#{proposal_id} reason=not_found")
+              return { success: false, error: 'proposal not found' }
+            end
+            log.debug { "apply_proposal proposal_id=#{proposal_id} status=#{proposal.status}" }
             return { success: false, error: 'proposal not approved' } unless %w[approved auto_accepted].include?(proposal.status)
-            return { success: false, error: 'proposal output missing' } if proposal.output.nil? || proposal.output.to_s.strip.empty?
+
+            if proposal.output.nil? || proposal.output.to_s.strip.empty?
+              log.warn("apply_proposal rejected proposal_id=#{proposal_id} reason=missing_output")
+              return { success: false, error: 'proposal output missing' }
+            end
 
             synapse = Legion::Data::Model::Synapse::Synapse[proposal.synapse_id]
-            return { success: false, error: 'synapse not found' } unless synapse
+            unless synapse
+              log.warn("#{__method__} rejected proposal_id=#{proposal_id} reason=missing_synapse")
+              return { success: false, error: 'synapse not found' }
+            end
 
             impact, = proposal_impact(proposal: proposal, synapse: synapse) if proposal.status == 'auto_accepted'
             if impact && review_required?(impact: impact, synapse: synapse)
@@ -116,23 +153,20 @@ module Legion
             mutation = mutation_for_proposal(proposal)
             return { success: false, error: "unsupported proposal_type: #{proposal.proposal_type}" } unless mutation
 
-            proposal.db.transaction do
-              claimed = Legion::Data::Model::Synapse::SynapseProposal.where(id: proposal.id, status: proposal.status)
-                                                                     .update(status: 'applied', reviewed_at: Time.now)
-              next { success: false, error: 'proposal already claimed' } if claimed.zero?
-
-              result = Legion::Extensions::Synapse::Runners::Mutate.mutate(
-                synapse_id: proposal.synapse_id, mutation_type: mutation[:mutation_type],
-                changes: mutation[:changes], trigger: 'gaia'
-              )
-              raise Sequel::Error, result[:error] unless result[:success]
-
-              result.merge(proposal_id: proposal.id, status: 'applied', decision: 'applied')
+            outcome = apply_mutation(proposal: proposal, mutation: mutation)
+            elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
+            if outcome[:success]
+              log.info("apply_proposal proposal_id=#{proposal_id} version=#{outcome[:version]} duration_ms=#{elapsed}")
+            else
+              log.debug { "apply_proposal skipped proposal_id=#{proposal_id} reason=#{outcome[:error]} duration_ms=#{elapsed}" }
             end
+            outcome
           end
 
           def run_challenge_cycle(transformer_client: nil, **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             max = settings[:challenge][:max_per_cycle]
+            log.debug { "run_challenge_cycle enabled=#{settings[:challenge][:enabled]} limit=#{max}" }
             return { challenged: 0, deferred: 0, applied: 0, resolved: 0 } unless settings[:challenge][:enabled] == true && max.positive?
 
             challenged = 0
@@ -149,10 +183,25 @@ module Legion
               deferred += 1 if result[:deferred]
             end
 
-            resolved = 0
             window = settings[:challenge][:outcome_observation_window]
+            log.debug { "run_challenge_cycle challenged=#{challenged} deferred=#{deferred} applied=#{applied} outcome_window=#{window}" }
             return { challenged: challenged, deferred: deferred, applied: applied, resolved: 0 } unless window.positive?
 
+            resolved = resolve_ready_challenges(window: window)
+
+            elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
+            if (challenged + deferred + applied + resolved).positive?
+              log.info("run_challenge_cycle challenged=#{challenged} deferred=#{deferred} applied=#{applied} resolved=#{resolved} duration_ms=#{elapsed}")
+            else
+              log.debug { "run_challenge_cycle idle duration_ms=#{elapsed}" }
+            end
+            { challenged: challenged, deferred: deferred, applied: applied, resolved: resolved }
+          end
+
+          private
+
+          def resolve_ready_challenges(window:)
+            resolved = 0
             Legion::Data::Model::Synapse::SynapseProposal.where(status: 'applied').each do |proposal|
               cutoff = proposal.reviewed_at || proposal.created_at
               post_signals = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: proposal.synapse_id)
@@ -166,11 +215,24 @@ module Legion
               resolve_challenge_outcomes(proposal_id: proposal.id)
               resolved += 1
             end
-
-            { challenged: challenged, deferred: deferred, applied: applied, resolved: resolved }
+            resolved
           end
 
-          private
+          def apply_mutation(proposal:, mutation:)
+            proposal.db.transaction do
+              claimed = Legion::Data::Model::Synapse::SynapseProposal.where(id: proposal.id, status: proposal.status)
+                                                                     .update(status: 'applied', reviewed_at: Time.now)
+              next { success: false, error: 'proposal already claimed' } if claimed.zero?
+
+              result = Legion::Extensions::Synapse::Runners::Mutate.mutate(
+                synapse_id: proposal.synapse_id, mutation_type: mutation[:mutation_type],
+                changes: mutation[:changes], trigger: 'gaia'
+              )
+              raise Sequel::Error, result[:error] unless result[:success]
+
+              result.merge(proposal_id: proposal.id, status: 'applied', decision: 'applied')
+            end
+          end
 
           def review_required?(impact:, synapse:)
             Legion::Extensions::Synapse::Helpers::Challenge.above_impact_threshold?(impact_score: impact) ||
@@ -183,6 +245,8 @@ module Legion
             delay = [settings[:challenge][:review_retry_seconds] * (2**(attempts - 1)), settings[:challenge][:review_max_retry_seconds]].min
             proposal.update(status: expired ? 'expired' : 'pending', challenge_state: 'deferred', challenge_score: nil,
                             review_attempts: attempts, next_review_at: expired ? nil : Time.now + delay)
+            log.warn("challenge_proposal proposal_id=#{proposal.id} decision=#{expired ? :expired : :deferred} " \
+                     "reason=#{reason} attempts=#{attempts} next_review_at=#{proposal.next_review_at}")
             { success: false, deferred: !expired, expired: expired, proposal_id: proposal.id,
               decision: expired ? 'expired' : 'deferred', reason: reason }
           end
@@ -222,6 +286,7 @@ module Legion
           end
 
           def llm_challenge(proposal, synapse, transformer_client)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             prompt = build_challenge_prompt(proposal, synapse)
             engine_options = settings[:challenge][:llm_engine_options]
 
@@ -231,6 +296,8 @@ module Legion
 
             verdict, reasoning = parse_llm_verdict(result[:success] ? result[:result] : nil)
 
+            elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
+            log.debug { "challenge review proposal_id=#{proposal.id} verdict=#{verdict} duration_ms=#{elapsed}" }
             llm_confidence = rolling_llm_confidence
             Legion::Data::Model::Synapse::SynapseChallenge.create(
               proposal_id: proposal.id, challenger_type: 'llm',

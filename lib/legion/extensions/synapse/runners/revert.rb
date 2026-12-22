@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+
 require 'legion/extensions/synapse/data'
 
 module Legion
@@ -7,12 +9,35 @@ module Legion
     module Synapse
       module Runners
         module Revert
+          include Legion::Logging::Helper
+
           def revert(synapse_id:, to_version: nil, mutation_id: nil, trigger: 'pain', **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
-            return { success: false, error: 'synapse not found' } unless synapse
+            unless synapse
+              log.warn("#{__method__} rejected synapse_id=#{synapse_id} reason=not_found")
+              return { success: false, error: 'synapse not found' }
+            end
 
-            return { success: false, error: 'provide mutation_id or to_version, not both' } if mutation_id && to_version
+            if mutation_id && to_version
+              log.warn("revert rejected synapse_id=#{synapse_id} reason=conflicting_targets")
+              return { success: false, error: 'provide mutation_id or to_version, not both' }
+            end
 
+            log.debug { "revert synapse_id=#{synapse_id} to_version=#{to_version} mutation_id=#{mutation_id} trigger=#{trigger}" }
+            result = restore_mutation(synapse: synapse, mutation_id: mutation_id, to_version: to_version, trigger: trigger)
+            elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
+            if result[:success]
+              log.info("revert synapse_id=#{synapse_id} restored_version=#{result[:reverted_to]} duration_ms=#{elapsed}")
+            else
+              log.warn("revert rejected synapse_id=#{synapse_id} reason=#{result[:error]} duration_ms=#{elapsed}")
+            end
+            result
+          end
+
+          private
+
+          def restore_mutation(synapse:, mutation_id:, to_version:, trigger:)
             synapse.db.transaction do
               synapse.lock!
               mutation_version = to_version || synapse.version

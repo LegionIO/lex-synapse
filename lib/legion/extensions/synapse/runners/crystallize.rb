@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+
 require 'legion/data/model'
 require 'legion/extensions/synapse/helpers/confidence'
 require 'legion/extensions/synapse/data'
@@ -9,10 +11,13 @@ module Legion
     module Synapse
       module Runners
         module Crystallize
+          include Legion::Logging::Helper
           include Legion::Settings::Helper
 
           def crystallize(signal_pairs: nil, threshold: settings[:crystallize][:emergence_threshold], **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             signal_pairs ||= observed_task_pairs
+            log.debug { "crystallize threshold=#{threshold}" }
             created = []
 
             signal_pairs.each do |pair|
@@ -30,6 +35,12 @@ module Legion
               created << { id: synapse.id, source: pair[:source_function_id], target: pair[:target_function_id] }
             end
 
+            elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
+            if created.empty?
+              log.debug { "crystallize no new relationships duration_ms=#{elapsed}" }
+            else
+              log.info("crystallize created=#{created.size} threshold=#{threshold} duration_ms=#{elapsed}")
+            end
             { success: true, created: created, count: created.size }
           end
 

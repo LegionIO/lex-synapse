@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+
 require 'legion/extensions/synapse/data'
 require 'legion/extensions/synapse/helpers/confidence'
 require 'legion/extensions/synapse/helpers/reporting_tools'
@@ -9,6 +11,7 @@ module Legion
     module Synapse
       module Runners
         module GaiaReport
+          include Legion::Logging::Helper
           include Legion::Settings::Helper
           extend Legion::Extensions::Synapse::Helpers::ReportingTools
 
@@ -33,6 +36,7 @@ module Legion
           end
 
           def gaia_summary(**)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             synapses = Legion::Data::Model::Synapse::Synapse.all
             active = synapses.select { |s| s.status == 'active' }
             dampened = synapses.select { |s| s.status == 'dampened' }
@@ -40,9 +44,10 @@ module Legion
 
             pain_threshold = settings[:confidence][:elevated_pain_threshold]
             Legion::Extensions::Synapse::Helpers::Confidence.validate_score!(name: :elevated_pain_threshold, value: pain_threshold)
+            log.debug { "gaia_summary synapses=#{synapses.size} pain_threshold=#{pain_threshold}" }
             elevated_pain = active.select { |s| s.confidence < pain_threshold }
 
-            {
+            summary = {
               success:             true,
               total_synapses:      synapses.size,
               active_count:        active.size,
@@ -54,21 +59,29 @@ module Legion
               health_score:        compute_health_score(active, dampened, elevated_pain),
               blast_distribution:  blast_distribution(synapses)
             }
+            elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
+            log.info("gaia_summary active=#{active.size} dampened=#{dampened.size} observing=#{observing.size} " \
+                     "elevated_pain=#{elevated_pain.size} health=#{summary[:health_score]} duration_ms=#{elapsed}")
+            summary
           end
 
           def gaia_reflection(**)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             summary = gaia_summary
             recent_mutations = Legion::Data::Model::Synapse::SynapseMutation
                                .where { created_at >= Time.now - 3600 }
                                .all
 
-            {
+            reflection = {
               success:           true,
               summary:           summary,
               mutations_1h:      recent_mutations.size,
               mutation_types:    recent_mutations.map(&:mutation_type).tally,
               mutation_triggers: recent_mutations.map(&:trigger).tally
             }
+            elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
+            log.info("gaia_reflection mutations_1h=#{recent_mutations.size} duration_ms=#{elapsed}")
+            reflection
           end
 
           private

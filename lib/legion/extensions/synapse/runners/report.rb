@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+
 require 'legion/extensions/synapse/data'
 require 'legion/extensions/synapse/helpers/reporting_tools'
 
@@ -8,6 +10,7 @@ module Legion
     module Synapse
       module Runners
         module Report
+          include Legion::Logging::Helper
           extend Legion::Extensions::Synapse::Helpers::ReportingTools
 
           # The standalone client can load before the optional host DSL.
@@ -28,9 +31,14 @@ module Legion
           end
 
           def report(synapse_id:, **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
-            return { success: false, error: 'synapse not found' } unless synapse
+            unless synapse
+              log.warn("#{__method__} rejected synapse_id=#{synapse_id} reason=not_found")
+              return { success: false, error: 'synapse not found' }
+            end
 
+            log.debug { "report synapse_id=#{synapse.id} status=#{synapse.status} version=#{synapse.version}" }
             signals = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id)
             window_start = Time.now - 86_400
             recent_signals = signals.where { created_at >= window_start }
@@ -43,7 +51,7 @@ module Legion
 
             last_mutation = Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).order(Sequel.desc(:id)).first
 
-            {
+            summary = {
               success:                  true,
               synapse_id:               synapse.id,
               confidence:               synapse.confidence,
@@ -67,6 +75,10 @@ module Legion
                                           }
                                         end
             }
+            elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
+            log.info("report synapse_id=#{synapse.id} signals_24h=#{total_recent} completed=#{completed} failed=#{failed} " \
+                     "unresolved=#{total_recent - completed} duration_ms=#{elapsed}")
+            summary
           end
         end
       end

@@ -38,6 +38,12 @@ report[:success_rate]            # => nil (downstream completion is unknown)
 
 For configured rules, require `legion/extensions/conditioner/client` and `legion/extensions/transformer/client`, then inject `conditioner_client:` and `transformer_client:` into `Client.new`. `Client#evaluate` uses those injected clients. A successful evaluation is separate from downstream task completion.
 
+## Logging
+
+Use Legion Logging to follow a routing decision through evaluation, signal attachment and the downstream outcome. Evaluation logs identify the signal and permission mode. The `record_outcome` entry reports how many previously unmatched outcomes were recorded. Compare `duration_ms` for each operation with the evaluation’s stored `latency_ms`, which covers only attention and transformation.
+
+Debug records describe thresholds, scheduled checks, confidence choices and duplicate outcomes. Warnings identify unavailable clients, missing correlations and delayed or expired reviews. Promotion reports count confirmed and submitted patterns separately.
+
 ## Architecture
 
 ### Three-Layer Model
@@ -64,7 +70,7 @@ loader fills missing keys at startup and reload. Explicit zero and false values
 survive. An invalid score, adjustment, weight or threshold raises `ArgumentError`
 when used. The message identifies the setting to correct.
 
-For standalone scoring, require the helper directly. Version 0.4.41 uses keyword
+For standalone scoring, require the helper directly. Since version 0.4.41, the helper uses keyword
 arguments for the confidence methods. These calculations need no database or broker.
 
 ```ruby

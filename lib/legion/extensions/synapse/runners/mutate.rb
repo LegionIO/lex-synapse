@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+
 require 'legion/extensions/synapse/data'
 
 module Legion
@@ -7,18 +9,30 @@ module Legion
     module Synapse
       module Runners
         module Mutate
+          include Legion::Logging::Helper
           extend self
 
           VALID_MUTATION_TYPES = %w[attention_adjusted transform_adjusted route_changed confidence_changed].freeze
           VALID_TRIGGERS = %w[hebbian pain dream gaia manual].freeze
 
           def mutate(synapse_id:, mutation_type:, changes:, trigger:, **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
-            return { success: false, error: 'synapse not found' } unless synapse
-            return { success: false, error: "invalid mutation_type: #{mutation_type}" } unless VALID_MUTATION_TYPES.include?(mutation_type)
-            return { success: false, error: "invalid trigger: #{trigger}" } unless VALID_TRIGGERS.include?(trigger)
+            unless synapse
+              log.warn("#{__method__} rejected synapse_id=#{synapse_id} reason=not_found")
+              return { success: false, error: 'synapse not found' }
+            end
+            unless VALID_MUTATION_TYPES.include?(mutation_type)
+              log.warn("mutate rejected synapse_id=#{synapse_id} invalid mutation_type=#{mutation_type}")
+              return { success: false, error: "invalid mutation_type: #{mutation_type}" }
+            end
+            unless VALID_TRIGGERS.include?(trigger)
+              log.warn("mutate rejected synapse_id=#{synapse_id} invalid trigger=#{trigger}")
+              return { success: false, error: "invalid trigger: #{trigger}" }
+            end
 
-            synapse.db.transaction do
+            log.debug { "mutate synapse_id=#{synapse_id} type=#{mutation_type} trigger=#{trigger}" }
+            result = synapse.db.transaction do
               synapse.lock!
               before_state = snapshot(synapse)
               new_version = [synapse.version, Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).max(:version) || 1].max + 1
@@ -37,6 +51,9 @@ module Legion
 
               { success: true, version: new_version, synapse_id: synapse.id }
             end
+            elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
+            log.info("mutate synapse_id=#{synapse_id} type=#{mutation_type} version=#{result[:version]} duration_ms=#{elapsed}")
+            result
           end
 
           private

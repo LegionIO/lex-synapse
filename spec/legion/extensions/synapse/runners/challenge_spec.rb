@@ -396,7 +396,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
 
     before do
       synapse.update(blast_radius: 'HIGH')
-      allow(runner).to receive(:log).and_return(double('logger', warn: nil))
+      allow(runner.log).to receive(:warn).and_call_original
     end
 
     %w[HIGH CRITICAL].each do |tier|
@@ -404,6 +404,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
         synapse.update(blast_radius: tier)
         proposal
         expect(runner.run_challenge_cycle).to include(deferred: 1, applied: 0, challenged: 0)
+        expect(runner.log).to have_received(:warn).with(/decision=deferred reason=reviewer_unavailable attempts=1/)
         expect(proposal.refresh.status).to eq('pending')
         expect(proposal.challenge_state).to eq('deferred')
         expect(synapse.refresh.transform).to be_nil
