@@ -13,8 +13,8 @@ RSpec.describe 'Apollo synapse pattern exchange' do
   end
 
   after do
-    Legion::Extensions::Synapse::Data::Model::SynapseMutation.dataset.delete
-    Legion::Extensions::Synapse::Data::Model::Synapse.dataset.delete
+    Legion::Data::Model::Synapse::SynapseMutation.each(&:delete)
+    Legion::Data::Model::Synapse::Synapse.each(&:delete)
   end
 
   it 'publishes a versioned raw pattern and seeds a normalized Apollo entry once' do
@@ -34,7 +34,7 @@ RSpec.describe 'Apollo synapse pattern exchange' do
     )
     expect(client.retrieve_and_seed[:count]).to eq(1)
     expect(client.retrieve_and_seed[:count]).to eq(0)
-    seeded = Legion::Extensions::Synapse::Data::Model::Synapse.first(source_function_id: 51)
+    seeded = Legion::Data::Model::Synapse::Synapse.first(source_function_id: 51)
     expect(seeded).to have_attributes(target_function_id: 52, origin: 'seeded', confidence: 0.5)
   end
 

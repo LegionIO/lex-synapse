@@ -1,20 +1,19 @@
 # frozen_string_literal: true
 
-require_relative '../data/models/synapse'
-require_relative '../data/models/synapse_mutation'
+require 'legion/extensions/synapse/data'
 
 module Legion
   module Extensions
     module Synapse
       module Runners
         module Mutate
+          extend self
+
           VALID_MUTATION_TYPES = %w[attention_adjusted transform_adjusted route_changed confidence_changed].freeze
           VALID_TRIGGERS = %w[hebbian pain dream gaia manual].freeze
 
-          def mutate(synapse_id:, mutation_type:, changes:, trigger:)
-            Data::Model.define_synapse_model
-            Data::Model.define_synapse_mutation_model
-            synapse = Data::Model::Synapse[synapse_id]
+          def mutate(synapse_id:, mutation_type:, changes:, trigger:, **)
+            synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
             return { success: false, error: 'synapse not found' } unless synapse
             return { success: false, error: "invalid mutation_type: #{mutation_type}" } unless VALID_MUTATION_TYPES.include?(mutation_type)
             return { success: false, error: "invalid trigger: #{trigger}" } unless VALID_TRIGGERS.include?(trigger)
@@ -22,12 +21,12 @@ module Legion
             synapse.db.transaction do
               synapse.lock!
               before_state = snapshot(synapse)
-              new_version = [synapse.version, synapse.mutations_dataset.max(:version) || 1].max + 1
+              new_version = [synapse.version, Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).max(:version) || 1].max + 1
               apply_changes(synapse, mutation_type, changes)
               synapse.update(version: new_version)
               after_state = snapshot(synapse)
 
-              Data::Model::SynapseMutation.create(
+              Legion::Data::Model::Synapse::SynapseMutation.create(
                 synapse_id:    synapse.id,
                 version:       new_version,
                 mutation_type: mutation_type,

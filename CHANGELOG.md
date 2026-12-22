@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.4.41] - 2026-12-18
+### Added
+- Configure actor periods, task sampling, route defaults, failure reversion, baseline tracking and dampening under `extensions.synapse`. Changing the decay check period preserves hourly scoring.
+- Configure proposal samples, impact weights, blast-radius thresholds and multipliers, outcome grading, reviewer history and Apollo eligibility. HIGH and CRITICAL routes still require an independent review before automatic application.
+- `Legion::Extensions::Synapse::Helpers::Confidence.reported_benefit` scores distinct, attributed human assessments of verified work. Feedback from other topics has bounded influence and the latest direct rejection vetoes the approach for the current topic.
+- Configure the recent scoring window, symmetric prior weight and related-topic weight under `extensions.synapse.confidence`. Keep the latest direct decision across the full validated history.
+- Configure initial scores including the unknown-origin fallback, reward and penalty adjustments, streak bonuses, idle decay, ordered autonomy thresholds and the GAIA pain threshold in the same section. Standalone and persisted scoring share the validated policy and existing defaults.
+- Expose the routing report, health summary and recent mutation summary as deferred, read-only tools. Private feedback scoring remains local.
+
+### Changed
+- Use keyword arguments for confidence calculations. The settings loader registers Synapse defaults for hosted and standalone calls. Invalid confidence values raise `ArgumentError` with the setting name. Require `legion-settings` 1.4.5 and `legion-logging` 1.5.0 or newer.
+- Load the five existing routing models under `Legion::Data::Model::Synapse`. Read completed tasks and target function metadata through the host models. The existing schema and migrations are unchanged.
+- Require `legion-transport` 1.4.32 or newer for in-process topic routing. Retain existing evaluation and pain bindings on their original exchanges.
+
+### Fixed
+- Bind the bundled Signal and Pain messages to their consumers. Keep Challenge callable when the host loads BlastRadius first.
+- Respect a zero proposal limit and the configured proposal interval. Prevent a threshold change during evaluation from granting new proposal permissions.
+- Restore hosted transport and remote job subscriptions. Route remote API and default Tasker and Scheduler addresses to the same runner queues while preserving the existing periodic actors.
+
 ## [0.4.40] - 2026-11-22
 ### Fixed
 - Fingerprint shared pattern bodies so Apollo content normalization cannot collapse case-sensitive template changes into an older pattern (fixes #30).

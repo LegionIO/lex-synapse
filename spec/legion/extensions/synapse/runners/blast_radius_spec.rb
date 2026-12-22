@@ -1,25 +1,18 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require_relative '../../../../../lib/legion/extensions/synapse/runners/blast_radius'
+require 'legion/extensions/synapse/client'
+require 'legion/extensions/synapse/runners/blast_radius'
 
 RSpec.describe Legion::Extensions::Synapse::Runners::BlastRadius do
-  let(:test_class) { Class.new { include Legion::Extensions::Synapse::Runners::BlastRadius } }
-  let(:runner) { test_class.new }
-
-  before do
-    allow(Legion::Settings).to receive(:dig).and_return(nil)
-    allow(Legion::Settings).to receive(:dig).with(:data, :connected).and_return(true)
-
-    Legion::Extensions::Synapse::Data::Model.define_synapse_model
-  end
+  let(:runner) { Legion::Extensions::Synapse::Client.new }
 
   after do
-    Legion::Extensions::Synapse::Data::Model::Synapse.dataset.delete
+    Legion::Data::Model::Synapse::Synapse.each(&:delete)
   end
 
   def make_synapse(source_id: nil, target_id: nil, status: 'active', throughput: 1.0, confidence: 0.7)
-    Legion::Extensions::Synapse::Data::Model::Synapse.create(
+    Legion::Data::Model::Synapse::Synapse.create(
       source_function_id:  source_id,
       target_function_id:  target_id,
       routing_strategy:    'direct',

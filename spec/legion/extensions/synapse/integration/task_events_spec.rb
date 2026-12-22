@@ -8,11 +8,11 @@ RSpec.describe Legion::Extensions::Synapse::Integration do
   let(:synapse) { client.create(source_function_id: 1, target_function_id: 2, relationship_id: 123) }
 
   after do
-    Legion::Extensions::Synapse::Data::Model::SynapseChallenge.dataset.delete
-    Legion::Extensions::Synapse::Data::Model::SynapseProposal.dataset.delete
-    Legion::Extensions::Synapse::Data::Model::SynapseSignal.dataset.delete
-    Legion::Extensions::Synapse::Data::Model::SynapseMutation.dataset.delete
-    Legion::Extensions::Synapse::Data::Model::Synapse.dataset.delete
+    Legion::Data::Model::Synapse::SynapseChallenge.each(&:delete)
+    Legion::Data::Model::Synapse::SynapseProposal.each(&:delete)
+    Legion::Data::Model::Synapse::SynapseSignal.each(&:delete)
+    Legion::Data::Model::Synapse::SynapseMutation.each(&:delete)
+    Legion::Data::Model::Synapse::Synapse.each(&:delete)
   end
 
   it 'leaves unwrapped relationships to tasker' do
@@ -24,7 +24,7 @@ RSpec.describe Legion::Extensions::Synapse::Integration do
     evaluation = described_class.evaluate_relationship(relationship_id: 123, payload: { value: 42 })
     expect(evaluation).to include(wrapped: true, allowed: true, result: { value: 42 })
     described_class.attach_task(signal_id: evaluation[:signal_id], task_id: 456, runner_class: 'Example::Target', function: 'consume')
-    expect(synapse.signals_dataset.first.task_id).to eq(456)
+    expect(Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).first.task_id).to eq(456)
   end
 
   it 'makes task attachment idempotent and rejects reassignment before publication' do
@@ -36,7 +36,7 @@ RSpec.describe Legion::Extensions::Synapse::Integration do
     expect do
       described_class.attach_task(signal_id: evaluation[:signal_id], task_id: 789, runner_class: 'Example::Other', function: 'consume')
     end.to raise_error(Sequel::Error, /already correlated/)
-    expect(synapse.signals_dataset.first.task_id).to eq(456)
+    expect(Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).first.task_id).to eq(456)
   end
 
   it 'raises for missing evaluation signals rather than permitting uncorrelated publication' do
@@ -64,8 +64,8 @@ RSpec.describe Legion::Extensions::Synapse::Integration do
     2.times { listeners.fetch('task.failed').call(task_id: 456, runner_class: 'Example::Target', function: 'consume') }
     expect(synapse.refresh.confidence).to be_within(0.0001).of(before - 0.05)
     expect(synapse.consecutive_successes).to eq(0)
-    expect(synapse.signals_dataset.count).to eq(1)
-    expect(synapse.signals_dataset.first.downstream_outcome).to eq('failed')
+    expect(Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).count).to eq(1)
+    expect(Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).first.downstream_outcome).to eq('failed')
   end
 
   it 'records successful completion without counting a duplicate outcome' do
@@ -96,7 +96,7 @@ RSpec.describe Legion::Extensions::Synapse::Integration do
     described_class.attach_task(signal_id: evaluation[:signal_id], task_id: 456, runner_class: 'Example::Target', function: 'consume')
     result = described_class.record_outcome(task_id: 456, outcome: :success, runner_class: 'Example::Transformer', function: 'transform')
     expect(result).to eq(recorded: 0)
-    expect(synapse.signals_dataset.first.downstream_outcome).to be_nil
+    expect(Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).first.downstream_outcome).to be_nil
   end
 
   it 'ignores unrelated host tasks' do
@@ -117,7 +117,7 @@ RSpec.describe Legion::Extensions::Synapse::Integration do
 
     expect(synapse.refresh.confidence).to be_within(0.0001).of(0.31)
     expect(synapse.consecutive_successes).to eq(3)
-    expect(synapse.signals_dataset.where(success_credit_pending: true).count).to eq(0)
+    expect(Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).where(success_credit_pending: true).count).to eq(0)
     expect(client.evaluate(synapse_id: synapse.id)[:mode]).to eq(:filter)
   end
 
@@ -155,7 +155,7 @@ RSpec.describe Legion::Extensions::Synapse::Integration do
       described_class.record_outcome(task_id: 456, outcome: :success, runner_class: 'Example::Target', function: 'consume')
     end.to raise_error(Sequel::DatabaseError, 'write failed')
 
-    signal = synapse.signals_dataset.first
+    signal = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).first
     expect(signal.downstream_outcome).to be_nil
     expect(signal.success_credit_pending).to be true
     expect(synapse.refresh.confidence).to eq(0.25)
@@ -171,6 +171,6 @@ RSpec.describe Legion::Extensions::Synapse::Integration do
     end
 
     expect(described_class.record_outcome(task_id: 456, outcome: :failed, runner_class: 'Example::Target', function: 'consume')).to eq(recorded: 1)
-    expect(synapse.signals_dataset.first.downstream_outcome).to eq('failed')
+    expect(Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).first.downstream_outcome).to eq('failed')
   end
 end

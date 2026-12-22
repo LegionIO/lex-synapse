@@ -1,13 +1,13 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require_relative '../../../../../lib/legion/extensions/synapse/runners/mutate'
+require 'legion/extensions/synapse/runners/mutate'
 
 RSpec.describe Legion::Extensions::Synapse::Runners::Mutate do
   subject(:mutator) { Object.new.extend(described_class) }
 
   let(:synapse) do
-    Legion::Extensions::Synapse::Data::Model::Synapse.create(
+    Legion::Data::Model::Synapse::Synapse.create(
       routing_strategy:    'direct',
       confidence:          0.7,
       baseline_throughput: 1.0,
@@ -18,13 +18,13 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Mutate do
   end
 
   after do
-    Legion::Extensions::Synapse::Data::Model::SynapseMutation.where(synapse_id: synapse.id).delete
+    Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).delete
     synapse.delete
   end
 
   describe '#mutate' do
     it 'rolls back the synapse when its mutation history cannot be saved' do
-      allow(Legion::Extensions::Synapse::Data::Model::SynapseMutation).to receive(:create).and_raise(Sequel::DatabaseError, 'write failed')
+      allow(Legion::Data::Model::Synapse::SynapseMutation).to receive(:create).and_raise(Sequel::DatabaseError, 'write failed')
 
       expect do
         mutator.mutate(synapse_id: synapse.id, mutation_type: 'confidence_changed',
@@ -33,7 +33,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Mutate do
 
       expect(synapse.refresh.confidence).to eq(0.7)
       expect(synapse.version).to eq(1)
-      expect(synapse.mutations_dataset.count).to eq(0)
+      expect(Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).count).to eq(0)
     end
 
     context 'with nonexistent synapse' do
@@ -84,13 +84,13 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Mutate do
         expect do
           mutator.mutate(synapse_id: synapse.id, mutation_type: 'attention_adjusted',
                          changes: { attention: attention_json }, trigger: 'manual')
-        end.to change { Legion::Extensions::Synapse::Data::Model::SynapseMutation.where(synapse_id: synapse.id).count }.by(1)
+        end.to change { Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).count }.by(1)
       end
 
       it 'stores before and after state in mutation record' do
         mutator.mutate(synapse_id: synapse.id, mutation_type: 'attention_adjusted',
                        changes: { attention: attention_json }, trigger: 'manual')
-        mutation = Legion::Extensions::Synapse::Data::Model::SynapseMutation.where(synapse_id: synapse.id).first
+        mutation = Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).first
         before_state = Legion::JSON.load(mutation.before_state)
         after_state = Legion::JSON.load(mutation.after_state)
         expect(before_state[:attention]).to be_nil

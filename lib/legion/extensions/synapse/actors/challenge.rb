@@ -2,7 +2,7 @@
 
 require 'legion/extensions/transformer/client'
 
-require_relative '../runners/challenge'
+require 'legion/extensions/synapse/runners/challenge'
 
 module Legion
   module Extensions
@@ -22,7 +22,12 @@ module Legion
           end
 
           def time
-            60
+            interval = settings[:challenge][:interval_seconds]
+            unless interval.is_a?(Numeric) && interval.real? && interval.finite? && interval.positive?
+              raise ArgumentError, 'extensions.synapse.challenge.interval_seconds must be positive'
+            end
+
+            interval
           end
 
           def use_runner?

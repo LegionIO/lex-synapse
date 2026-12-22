@@ -1,19 +1,17 @@
 # frozen_string_literal: true
 
+require 'legion/data/model'
 require 'legion/extensions/synapse/helpers/confidence'
-require 'legion/extensions/synapse/data/models/synapse'
+require 'legion/extensions/synapse/data'
 
 module Legion
   module Extensions
     module Synapse
       module Runners
         module Crystallize
-          EMERGENCE_THRESHOLD = 20
+          include Legion::Settings::Helper
 
-          TRAFFIC_SAMPLE_LIMIT = 1000
-
-          def crystallize(signal_pairs: nil, threshold: EMERGENCE_THRESHOLD, **)
-            Data::Model.define_synapse_model
+          def crystallize(signal_pairs: nil, threshold: settings[:crystallize][:emergence_threshold], **)
             signal_pairs ||= observed_task_pairs
             created = []
 
@@ -21,11 +19,12 @@ module Legion
               next if pair[:count] < threshold
               next if synapse_exists?(pair[:source_function_id], pair[:target_function_id])
 
-              synapse = Data::Model::Synapse.create(
+              synapse = Legion::Data::Model::Synapse::Synapse.create(
                 source_function_id: pair[:source_function_id],
                 target_function_id: pair[:target_function_id],
+                routing_strategy:   settings[:routing_strategy],
                 origin:             'emergent',
-                confidence:         Helpers::Confidence.starting_score(:emergent),
+                confidence:         Legion::Extensions::Synapse::Helpers::Confidence.starting_score(origin: :emergent),
                 status:             'observing'
               )
               created << { id: synapse.id, source: pair[:source_function_id], target: pair[:target_function_id] }
@@ -37,13 +36,16 @@ module Legion
           private
 
           def observed_task_pairs
-            db = Data::Model::Synapse.db
-            return [] unless db.table_exists?(:tasks)
+            # Standalone clients may supply explicit pairs without loading the host task history.
+            return [] unless Array(Legion::Data::Models.loaded_models).include?('task')
 
-            children = db[:tasks].where(status: 'task.completed').exclude(parent_id: nil)
-                                 .exclude(function_id: nil).reverse_order(:id).limit(TRAFFIC_SAMPLE_LIMIT).all
-            parents = db[:tasks].where(id: children.map { |child| child[:parent_id] })
-                                .select_map(%i[id function_id]).to_h
+            limit = settings[:crystallize][:traffic_sample_limit]
+            return [] unless limit.positive?
+
+            children = Legion::Data::Model::Task.where(status: 'task.completed').exclude(parent_id: nil)
+                                                .exclude(function_id: nil).reverse_order(:id).limit(limit).all
+            parents = Legion::Data::Model::Task.where(id: children.map { |child| child[:parent_id] })
+                                               .select_map(%i[id function_id]).to_h
             counts = Hash.new(0)
             children.each do |child|
               source = parents[child[:parent_id]]
@@ -55,13 +57,11 @@ module Legion
           end
 
           def synapse_exists?(source_id, target_id)
-            Data::Model::Synapse.where(
+            Legion::Data::Model::Synapse::Synapse.where(
               source_function_id: source_id,
               target_function_id: target_id
             ).any?
           end
-
-          include Legion::Extensions::Helpers::Lex if defined?(Legion::Extensions::Helpers::Lex)
         end
       end
     end

@@ -2,6 +2,8 @@
 
 require 'spec_helper'
 require 'open3'
+require 'legion/extensions/synapse'
+require 'legion/extensions/synapse/transport'
 
 require 'legion/extensions/synapse/actors/evaluate'
 require 'legion/extensions/synapse/actors/pain'
@@ -13,6 +15,26 @@ require 'legion/extensions/synapse/actors/challenge'
 require 'legion/extensions/synapse/actors/blast_radius'
 
 RSpec.describe 'Synapse Actors' do
+  it 'keeps one queue per subscription without turning a periodic runner into a second job' do
+    subscriptions = Legion::Extensions::Synapse::Runners.constants(false).filter_map do |name|
+      if Legion::Extensions::Synapse::Actor.const_defined?(name, false)
+        actor = Legion::Extensions::Synapse::Actor.const_get(name, false)
+        next if actor < Legion::Extensions::Actors::Every
+      end
+
+      name.to_s.gsub(/([a-z])([A-Z])/, '\1_\2').downcase
+    end
+    expect(subscriptions).to include('evaluate', 'pain', 'report', 'gaia_report')
+    bindings = Legion::Extensions::Synapse::Transport.e_to_q
+    expect(bindings.map { |row| row[:to] }.uniq).to match_array(subscriptions)
+    subscriptions.each do |runner|
+      expect(bindings).to include(
+        { from: 'synapse', to: runner, routing_key: "lex.synapse.runners.#{runner}.#" },
+        { from: 'catalog', to: runner, routing_key: "synapse.#{runner}.#" }
+      )
+    end
+  end
+
   describe Legion::Extensions::Synapse::Actor::Evaluate do
     let(:actor) { described_class.allocate }
 
@@ -41,8 +63,8 @@ RSpec.describe 'Synapse Actors' do
 
     describe '#action' do
       before do
-        Legion::Extensions::Synapse::Data::Model::SynapseSignal.dataset.delete
-        Legion::Extensions::Synapse::Data::Model::Synapse.dataset.delete
+        Legion::Data::Model::Synapse::SynapseSignal.each(&:delete)
+        Legion::Data::Model::Synapse::Synapse.each(&:delete)
       end
 
       it 'returns empty results when no active synapses exist' do
@@ -55,42 +77,42 @@ RSpec.describe 'Synapse Actors' do
           require 'sequel'
           require 'legion/settings'
           module Legion
-            module Data; end
-            module Settings
-              def self.dig(*) = true
-            end
             module Extensions
               module Actors
                 class Every; end
               end
             end
           end
+          require 'legion/extensions/synapse/actors/homeostasis'
+          models = Legion::Data::Model::Synapse
+          abort 'models initialized before connection' unless models.autoload?(:Synapse) && models.autoload?(:SynapseSignal)
           db = Sequel.sqlite
           Sequel.extension :migration
           Sequel::Migrator.run(db, 'lib/legion/extensions/synapse/data/migrations')
           Sequel::Model.db = db
-          db[:synapses].insert(status: 'active', baseline_throughput: 10.0)
-          require 'legion/extensions/synapse/helpers/homeostasis'
-          require 'legion/extensions/synapse/actors/homeostasis'
-          models = Legion::Extensions::Synapse::Data::Model
-          abort 'model initialized too early' if models.const_defined?(:Synapse, false)
+          Legion::Settings.load
+          Legion::Settings.loader.settings[:data] = { connected: true }
+          synapse = Legion::Data::Model::Synapse::Synapse.create(status: 'active', baseline_throughput: 10.0)
+          abort 'signals initialized too early' unless models.autoload?(:SynapseSignal)
           result = Legion::Extensions::Synapse::Actor::Homeostasis.allocate.action
           abort result.inspect unless result[:updated] == 1 && result[:droughts] == 1
-          abort 'baseline not updated' unless db[:synapses].get(:baseline_throughput) == 9.0
+          abort 'baseline not updated' unless synapse.refresh.baseline_throughput == 9.0
         RUBY
         stdout, stderr, status = Open3.capture3(RbConfig.ruby, '-Ilib', '-e', script)
         expect(status.success?).to be(true), "#{stdout}#{stderr}"
       end
 
       it 'reports unavailable data when lazy model initialization cannot run' do
-        hide_const('Legion::Extensions::Synapse::Data::Model::SynapseSignal')
-        allow(Legion::Settings).to receive(:dig).with(:data, :connected).and_return(false)
-        expect(actor.action).to eq(status: :skipped, reason: :no_data)
+        Legion::Settings.with_overlay(data: { connected: false }) do
+          expect(Legion::Data::Model::Synapse::Synapse).not_to receive(:where)
+          expect(actor.action).to eq(status: :skipped, reason: :no_data)
+          expect(Legion::Extensions::Synapse::Actor::Decay.allocate.action).to eq(status: :skipped, reason: :no_data)
+        end
       end
 
       context 'with one active synapse and no recent signals' do
         let!(:synapse) do
-          Legion::Extensions::Synapse::Data::Model::Synapse.create(
+          Legion::Data::Model::Synapse::Synapse.create(
             status: 'active', baseline_throughput: 10.0
           )
         end
@@ -125,12 +147,12 @@ RSpec.describe 'Synapse Actors' do
 
       context 'with multiple active synapses' do
         let!(:synapse_a) do
-          Legion::Extensions::Synapse::Data::Model::Synapse.create(
+          Legion::Data::Model::Synapse::Synapse.create(
             status: 'active', baseline_throughput: 5.0
           )
         end
         let!(:synapse_b) do
-          Legion::Extensions::Synapse::Data::Model::Synapse.create(
+          Legion::Data::Model::Synapse::Synapse.create(
             status: 'active', baseline_throughput: 5.0
           )
         end
@@ -158,7 +180,7 @@ RSpec.describe 'Synapse Actors' do
       end
 
       context 'with a new active synapse' do
-        let!(:synapse) { Legion::Extensions::Synapse::Data::Model::Synapse.create(status: 'active') }
+        let!(:synapse) { Legion::Data::Model::Synapse::Synapse.create(status: 'active') }
 
         it 'keeps a silent zero baseline without reporting an anomaly' do
           expect(Sequel::Model.db).not_to receive(:execute_dui)
@@ -168,7 +190,7 @@ RSpec.describe 'Synapse Actors' do
 
         it 'bootstraps from traffic without false spikes or unchanged writes in steady windows' do
           10.times do
-            Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
+            Legion::Data::Model::Synapse::SynapseSignal.create(
               synapse_id: synapse.id, created_at: Time.now
             )
           end
@@ -183,23 +205,23 @@ RSpec.describe 'Synapse Actors' do
 
         it 'can detect a drought after bootstrapping a sufficiently busy baseline' do
           100.times do
-            Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
+            Legion::Data::Model::Synapse::SynapseSignal.create(
               synapse_id: synapse.id, created_at: Time.now
             )
           end
           expect(actor.action).to eq(spikes: 0, droughts: 0, updated: 1)
-          Legion::Extensions::Synapse::Data::Model::SynapseSignal.dataset.update(created_at: Time.now - 120)
+          Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).update(created_at: Time.now - 120)
           expect(actor.action).to eq(spikes: 0, droughts: 1, updated: 1)
           expect(synapse.reload.baseline_throughput).to eq(90.0)
         end
 
         it 'still detects a real spike after a baseline has been established' do
           10.times do
-            Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(synapse_id: synapse.id)
+            Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id)
           end
           actor.action
           30.times do
-            Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(synapse_id: synapse.id)
+            Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id)
           end
           expect(actor.action).to eq(spikes: 1, droughts: 0, updated: 1)
           expect(synapse.reload.baseline_throughput).to eq(13.0)
@@ -208,7 +230,7 @@ RSpec.describe 'Synapse Actors' do
 
       context 'with an inactive synapse' do
         let!(:inactive) do
-          Legion::Extensions::Synapse::Data::Model::Synapse.create(
+          Legion::Data::Model::Synapse::Synapse.create(
             status: 'inactive', baseline_throughput: 10.0
           )
         end
@@ -231,6 +253,15 @@ RSpec.describe 'Synapse Actors' do
 
   describe Legion::Extensions::Synapse::Actor::Propose do
     let(:actor) { described_class.allocate }
+
+    it 'honors the configured proposal interval before the host creates the timer' do
+      Legion::Settings.with_overlay(extensions: { synapse: { proposals: { proactive_interval: 47 } } }) do
+        expect(actor.time).to eq(47)
+      end
+      Legion::Settings.with_overlay(extensions: { synapse: { proposals: { proactive_interval: 0 } } }) do
+        expect { actor.time }.to raise_error(ArgumentError, /proactive_interval/)
+      end
+    end
 
     it('has runner_function propose_proactive') { expect(actor.runner_function).to eq('propose_proactive') }
     it('runs every 300 seconds') { expect(actor.time).to eq(300) }

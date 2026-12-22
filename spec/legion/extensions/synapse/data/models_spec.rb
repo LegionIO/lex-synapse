@@ -3,6 +3,13 @@
 require 'spec_helper'
 
 RSpec.describe 'Synapse data models' do
+  it 'gives the extension builder the canonical namespace for all migrated models' do
+    expect(Legion::Extensions::Synapse::Data.models_class).to equal(Legion::Data::Model::Synapse)
+    expect(Legion::Data::Model::Synapse.constants(false)).to contain_exactly(
+      :Synapse, :SynapseSignal, :SynapseMutation, :SynapseProposal, :SynapseChallenge
+    )
+  end
+
   describe 'migration files' do
     let(:migrations_dir) do
       File.expand_path('../../../../../lib/legion/extensions/synapse/data/migrations', __dir__)
@@ -65,9 +72,9 @@ RSpec.describe 'Synapse data models' do
     end
   end
 
-  describe Legion::Extensions::Synapse::Data::Model::Synapse do
+  describe Legion::Data::Model::Synapse::Synapse do
     it 'is defined' do
-      expect(defined?(Legion::Extensions::Synapse::Data::Model::Synapse)).to eq('constant')
+      expect(defined?(Legion::Data::Model::Synapse::Synapse)).to eq('constant')
     end
 
     it 'is a Sequel::Model subclass' do
@@ -128,9 +135,9 @@ RSpec.describe 'Synapse data models' do
     end
   end
 
-  describe Legion::Extensions::Synapse::Data::Model::SynapseMutation do
+  describe Legion::Data::Model::Synapse::SynapseMutation do
     let(:synapse) do
-      Legion::Extensions::Synapse::Data::Model::Synapse.create(
+      Legion::Data::Model::Synapse::Synapse.create(
         routing_strategy:    'weighted',
         confidence:          0.6,
         baseline_throughput: 0.0,
@@ -144,7 +151,7 @@ RSpec.describe 'Synapse data models' do
     after { synapse.delete }
 
     it 'is defined' do
-      expect(defined?(Legion::Extensions::Synapse::Data::Model::SynapseMutation)).to eq('constant')
+      expect(defined?(Legion::Data::Model::Synapse::SynapseMutation)).to eq('constant')
     end
 
     it 'is a Sequel::Model subclass' do
@@ -194,9 +201,9 @@ RSpec.describe 'Synapse data models' do
     end
   end
 
-  describe Legion::Extensions::Synapse::Data::Model::SynapseSignal do
+  describe Legion::Data::Model::Synapse::SynapseSignal do
     let(:synapse) do
-      Legion::Extensions::Synapse::Data::Model::Synapse.create(
+      Legion::Data::Model::Synapse::Synapse.create(
         routing_strategy:    'direct',
         confidence:          0.8,
         baseline_throughput: 2.0,
@@ -210,7 +217,7 @@ RSpec.describe 'Synapse data models' do
     after { synapse.delete }
 
     it 'is defined' do
-      expect(defined?(Legion::Extensions::Synapse::Data::Model::SynapseSignal)).to eq('constant')
+      expect(defined?(Legion::Data::Model::Synapse::SynapseSignal)).to eq('constant')
     end
 
     it 'is a Sequel::Model subclass' do
@@ -257,9 +264,9 @@ RSpec.describe 'Synapse data models' do
     end
   end
 
-  describe Legion::Extensions::Synapse::Data::Model::SynapseProposal do
+  describe Legion::Data::Model::Synapse::SynapseProposal do
     let(:synapse) do
-      Legion::Extensions::Synapse::Data::Model::Synapse.create(
+      Legion::Data::Model::Synapse::Synapse.create(
         routing_strategy: 'direct', confidence: 0.85, baseline_throughput: 1.0,
         origin: 'explicit', status: 'active', version: 1, created_at: Time.now
       )
@@ -268,7 +275,7 @@ RSpec.describe 'Synapse data models' do
     after { synapse.delete }
 
     it 'is defined' do
-      expect(defined?(Legion::Extensions::Synapse::Data::Model::SynapseProposal)).to eq('constant')
+      expect(defined?(Legion::Data::Model::Synapse::SynapseProposal)).to eq('constant')
     end
 
     it 'is a Sequel::Model subclass' do

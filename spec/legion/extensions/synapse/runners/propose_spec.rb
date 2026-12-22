@@ -1,21 +1,28 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require_relative '../../../../../lib/legion/extensions/synapse/helpers/proposals'
-require_relative '../../../../../lib/legion/extensions/synapse/runners/propose'
+require 'legion/extensions/synapse/client'
+require 'legion/extensions/synapse/helpers/proposals'
+require 'legion/extensions/synapse/runners/propose'
 
 RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
-  subject(:proposer) { Object.new.extend(described_class) }
+  subject(:proposer) { Legion::Extensions::Synapse::Client.new }
+
+  let(:proposal_overrides) { {} }
+
+  around do |example|
+    Legion::Settings.with_overlay(extensions: { synapse: { proposals: proposal_overrides } }) { example.run }
+  end
 
   let(:transformer_client) { double('TransformerClient') }
   let(:synapse) do
-    Legion::Extensions::Synapse::Data::Model::Synapse.create(
+    Legion::Data::Model::Synapse::Synapse.create(
       routing_strategy: 'direct', confidence: 0.85, baseline_throughput: 1.0,
       origin: 'explicit', status: 'active', version: 1
     )
   end
   let(:signal) do
-    Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
+    Legion::Data::Model::Synapse::SynapseSignal.create(
       synapse_id: synapse.id, passed_attention: true, transform_success: true, latency_ms: 10
     )
   end
@@ -24,15 +31,11 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
     allow(transformer_client).to receive(:transform).and_return(
       { success: true, result: { template: '{"mapped":"<%= input %>"}' } }
     )
-    allow(Legion::Extensions::Synapse::Helpers::Proposals).to receive(:reactive?).and_return(true)
-    allow(Legion::Extensions::Synapse::Helpers::Proposals).to receive(:llm_engine_options).and_return(
-      { temperature: 0.3, max_tokens: 1024 }
-    )
   end
 
   after do
-    Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(synapse_id: synapse.id).delete
-    Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: synapse.id).delete
+    Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: synapse.id).delete
+    Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).delete
     synapse.delete
   end
 
@@ -45,7 +48,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
             attention_result: { passed: true }, transform_result: { success: true, result: { foo: 'bar' } },
             transformer_client: transformer_client
           )
-        end.to change { Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(synapse_id: synapse.id).count }.by(1)
+        end.to change { Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: synapse.id).count }.by(1)
       end
 
       it 'sets proposal_type to llm_transform' do
@@ -54,7 +57,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
           attention_result: { passed: true }, transform_result: { success: true, result: { foo: 'bar' } },
           transformer_client: transformer_client
         )
-        proposal = Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(synapse_id: synapse.id).first
+        proposal = Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: synapse.id).first
         expect(proposal.proposal_type).to eq('llm_transform')
       end
 
@@ -64,7 +67,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
           attention_result: { passed: true }, transform_result: { success: true, result: { foo: 'bar' } },
           transformer_client: transformer_client
         )
-        proposal = Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(synapse_id: synapse.id).first
+        proposal = Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: synapse.id).first
         expect(proposal.trigger).to eq('reactive')
       end
 
@@ -74,7 +77,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
           attention_result: { passed: true }, transform_result: { success: true, result: { foo: 'bar' } },
           transformer_client: transformer_client
         )
-        proposal = Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(synapse_id: synapse.id).first
+        proposal = Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: synapse.id).first
         expect(proposal.output).not_to be_nil
       end
 
@@ -84,7 +87,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
           attention_result: { passed: true }, transform_result: { success: true, result: { foo: 'bar' } },
           transformer_client: transformer_client
         )
-        proposal = Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(synapse_id: synapse.id).first
+        proposal = Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: synapse.id).first
         expect(proposal.signal_id).to eq(signal.id)
       end
     end
@@ -99,7 +102,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
           transform_result: { success: false, result: { foo: 'bar' }, error: ['schema mismatch'] },
           transformer_client: transformer_client
         )
-        proposal = Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(synapse_id: synapse.id).first
+        proposal = Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: synapse.id).first
         expect(proposal.proposal_type).to eq('transform_mutation')
       end
     end
@@ -108,11 +111,30 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
       before do
         synapse.update(attention: '{"all":[{"fact":"status","operator":"equal","value":"open"}]}')
         3.times do
-          Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
+          Legion::Data::Model::Synapse::SynapseSignal.create(
             synapse_id: synapse.id, passed_attention: true, transform_success: true,
             downstream_outcome: 'failed', latency_ms: 5
           )
         end
+      end
+
+      it 'separates the failure trigger from the count shared with a reviewer' do
+        synapse.update(transform: '{"template":"existing"}')
+        propose = lambda do
+          proposer.propose_reactive(
+            synapse: synapse, payload: {}, signal_id: signal.id,
+            attention_result: { passed: true }, transform_result: { success: true }, transformer_client: transformer_client
+          )
+        end
+        proposal_overrides[:pain_correlation_threshold] = 4
+        expect(propose.call[:proposals]).to be_empty
+        proposal_overrides[:pain_correlation_threshold] = 0
+        expect(propose.call[:proposals]).to be_empty
+        proposal_overrides.merge!(pain_correlation_threshold: 2, failure_context_limit: 1)
+        proposal = propose.call[:proposals].first
+        expect(proposal.proposal_type).to eq('attention_mutation')
+        expect(Legion::JSON.load(proposal.inputs)[:recent_failures]).to eq(1)
+        expect(transformer_client).to have_received(:transform).once
       end
 
       it 'creates an attention_mutation proposal' do
@@ -121,7 +143,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
           attention_result: { passed: true }, transform_result: { success: true, result: {} },
           transformer_client: transformer_client
         )
-        proposals = Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(
+        proposals = Legion::Data::Model::Synapse::SynapseProposal.where(
           synapse_id: synapse.id, proposal_type: 'attention_mutation'
         )
         expect(proposals.count).to be >= 1
@@ -130,7 +152,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
 
     context 'when proposals are disabled' do
       before do
-        allow(Legion::Extensions::Synapse::Helpers::Proposals).to receive(:reactive?).and_return(false)
+        proposal_overrides[:reactive] = false
       end
 
       it 'creates no proposals' do
@@ -140,7 +162,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
             attention_result: { passed: true }, transform_result: { success: true, result: {} },
             transformer_client: transformer_client
           )
-        end.not_to(change { Legion::Extensions::Synapse::Data::Model::SynapseProposal.count })
+        end.not_to(change { Legion::Data::Model::Synapse::SynapseProposal.count })
       end
     end
 
@@ -157,18 +179,11 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
   end
 
   describe '#propose_proactive' do
-    before do
-      allow(Legion::Extensions::Synapse::Helpers::Proposals).to receive(:proactive?).and_return(true)
-      allow(Legion::Extensions::Synapse::Helpers::Proposals).to receive(:settings).and_return(
-        Legion::Extensions::Synapse::Helpers::Proposals::DEFAULT_SETTINGS
-      )
-    end
-
     context 'with degraded success rate' do
       before do
         synapse.update(confidence: 0.85)
         12.times do |i|
-          Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
+          Legion::Data::Model::Synapse::SynapseSignal.create(
             synapse_id: synapse.id, passed_attention: true,
             transform_success: i < 6, latency_ms: 5
           )
@@ -177,15 +192,30 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
 
       it 'creates a transform_mutation proposal' do
         proposer.propose_proactive
-        proposals = Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(
+        proposals = Legion::Data::Model::Synapse::SynapseProposal.where(
           synapse_id: synapse.id, trigger: 'proactive'
         )
         expect(proposals.count).to be >= 1
       end
 
+      it 'evaluates only the latest signals within each configured sample' do
+        proposal_overrides.merge!(minimum_sample_size: 3, success_sample_limit: 2, drift_sample_limit: 0, routing_sample_limit: 0)
+        expect(proposer.propose_proactive[:proposals]).to be_empty
+        proposal_overrides[:success_sample_limit] = 3
+        proposal = proposer.propose_proactive[:proposals].first
+        expect(Legion::JSON.load(proposal.inputs)).to include(success_rate: 0.0, sample_size: 3)
+      end
+
+      it 'can analyze drift with success sampling disabled' do
+        synapse.update(transform: '{"template":"x"}')
+        proposal_overrides.merge!(minimum_sample_size: 2, success_sample_limit: 0, drift_sample_limit: 2, routing_sample_limit: 0)
+        proposal = proposer.propose_proactive[:proposals].first
+        expect(Legion::JSON.load(proposal.inputs)).to include(drift_rate: 1.0, sample_size: 2)
+      end
+
       it 'includes success rate in inputs' do
         proposer.propose_proactive
-        proposal = Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(
+        proposal = Legion::Data::Model::Synapse::SynapseProposal.where(
           synapse_id: synapse.id, trigger: 'proactive'
         ).first
         inputs = Legion::JSON.load(proposal.inputs)
@@ -194,7 +224,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
 
       it 'stores a challengeable proposed output for proactive proposals' do
         proposer.propose_proactive
-        proposal = Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(
+        proposal = Legion::Data::Model::Synapse::SynapseProposal.where(
           synapse_id: synapse.id, trigger: 'proactive'
         ).first
 
@@ -207,7 +237,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
       before do
         synapse.update(confidence: 0.85)
         12.times do
-          Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
+          Legion::Data::Model::Synapse::SynapseSignal.create(
             synapse_id: synapse.id, passed_attention: true, transform_success: true, latency_ms: 5
           )
         end
@@ -216,7 +246,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
       it 'creates no proposals' do
         expect do
           proposer.propose_proactive
-        end.not_to(change { Legion::Extensions::Synapse::Data::Model::SynapseProposal.count })
+        end.not_to(change { Legion::Data::Model::Synapse::SynapseProposal.count })
       end
     end
 
@@ -226,27 +256,31 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
       it 'skips the synapse' do
         expect do
           proposer.propose_proactive
-        end.not_to(change { Legion::Extensions::Synapse::Data::Model::SynapseProposal.count })
+        end.not_to(change { Legion::Data::Model::Synapse::SynapseProposal.count })
       end
     end
 
     context 'respects max_per_run' do
       before do
-        allow(Legion::Extensions::Synapse::Helpers::Proposals).to receive(:settings).and_return(
-          Legion::Extensions::Synapse::Helpers::Proposals::DEFAULT_SETTINGS.merge(max_per_run: 1)
-        )
+        proposal_overrides[:max_per_run] = 1
         synapse.update(confidence: 0.85, transform: '{"template":"x"}')
         12.times do |i|
-          Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
+          Legion::Data::Model::Synapse::SynapseSignal.create(
             synapse_id: synapse.id, passed_attention: true,
             transform_success: i < 4, latency_ms: 5
           )
         end
       end
 
+      it 'creates zero proposals with a zero limit' do
+        proposal_overrides[:max_per_run] = 0
+        expect(proposer.propose_proactive[:proposals]).to be_empty
+        expect(Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: synapse.id)).to be_empty
+      end
+
       it 'creates at most max_per_run proposals per synapse' do
         proposer.propose_proactive
-        proposals = Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(
+        proposals = Legion::Data::Model::Synapse::SynapseProposal.where(
           synapse_id: synapse.id, trigger: 'proactive'
         )
         expect(proposals.count).to be <= 1
@@ -257,7 +291,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
       before do
         synapse.update(confidence: 0.85)
         12.times do |i|
-          Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
+          Legion::Data::Model::Synapse::SynapseSignal.create(
             synapse_id: synapse.id, passed_attention: true,
             transform_success: i < 4, latency_ms: 5
           )
@@ -266,15 +300,15 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
 
       it 'does not create duplicate proposals within window' do
         proposer.propose_proactive
-        initial_count = Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(synapse_id: synapse.id).count
+        initial_count = Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: synapse.id).count
         proposer.propose_proactive
-        expect(Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(synapse_id: synapse.id).count).to eq(initial_count)
+        expect(Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: synapse.id).count).to eq(initial_count)
       end
     end
 
     context 'when proactive is disabled' do
       before do
-        allow(Legion::Extensions::Synapse::Helpers::Proposals).to receive(:proactive?).and_return(false)
+        proposal_overrides[:proactive] = false
       end
 
       it 'returns empty proposals' do
@@ -297,6 +331,11 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
     end
   end
 
+  it 'keeps an empty target schema when using a standalone database without a host catalog' do
+    synapse.update(target_function_id: 45)
+    expect(proposer.send(:lookup_target_schema, synapse)).to eq({})
+  end
+
   describe '#lookup_target_schema' do
     before do
       DB.create_table(:extensions) do
@@ -314,10 +353,14 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
         String :name
         String :args
       end
-      extension_id = DB[:extensions].insert(name: 'lex-example')
-      runner_id = DB[:runners].insert(extension_id: extension_id, name: 'target')
-      target_id = DB[:functions].insert(runner_id: runner_id, name: 'consume', args: '[ ["keyreq", "value"], ["key", "label"] ]')
-      synapse.update(target_function_id: target_id)
+      require 'legion/data/models/extension'
+      require 'legion/data/models/runner'
+      require 'legion/data/models/function'
+      allow(Legion::Data::Models).to receive(:loaded_models).and_return(%w[extension runner function])
+      extension = Legion::Data::Model::Extension.create(name: 'lex-example')
+      runner = Legion::Data::Model::Runner.create(extension_id: extension.id, name: 'target')
+      target = Legion::Data::Model::Function.create(runner_id: runner.id, name: 'consume', args: '[ ["keyreq", "value"], ["key", "label"] ]')
+      synapse.update(target_function_id: target.id)
     end
 
     after do
@@ -333,7 +376,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
       proposer.propose_reactive(synapse: synapse, payload: {}, signal_id: signal.id,
                                 attention_result: { passed: true }, transform_result: { success: true },
                                 transformer_client: transformer_client)
-      inputs = Legion::JSON.load(synapse.proposals_dataset.first.inputs)
+      inputs = Legion::JSON.load(Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: synapse.id).first.inputs)
       expect(inputs[:target_schema]).to eq(schema)
     end
 

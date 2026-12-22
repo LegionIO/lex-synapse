@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require_relative '../runners/blast_radius'
+require 'legion/extensions/synapse/runners/blast_radius'
 
 module Legion
   module Extensions
@@ -16,7 +16,12 @@ module Legion
           end
 
           def time
-            1800
+            interval = settings[:blast_radius][:interval_seconds]
+            unless interval.is_a?(Numeric) && interval.real? && interval.finite? && interval.positive?
+              raise ArgumentError, 'extensions.synapse.blast_radius.interval_seconds must be positive'
+            end
+
+            interval
           end
 
           def use_runner?

@@ -1,30 +1,27 @@
 # frozen_string_literal: true
 
-require_relative '../data/models/synapse'
-require_relative '../data/models/synapse_proposal'
+require 'legion/logging/helper'
+require 'legion/extensions/synapse/settings'
+require 'legion/extensions/synapse/data'
 
 module Legion
   module Extensions
     module Synapse
       module Runners
         module BlastRadius
+          include Legion::Settings::Helper
+          include Legion::Data::Helper
+          include Legion::Logging::Helper
+
           TIER_CRITICAL = 'CRITICAL'
           TIER_HIGH     = 'HIGH'
           TIER_MED      = 'MED'
           TIER_LOW      = 'LOW'
 
-          BLAST_MULTIPLIERS = {
-            TIER_LOW      => 1.0,
-            TIER_MED      => 1.5,
-            TIER_HIGH     => 2.0,
-            TIER_CRITICAL => 3.0
-          }.freeze
-
           def compute(**)
-            Data::Model.define_synapse_model
-            return { success: false, error: 'data unavailable' } unless data_available?
+            return { success: false, error: 'data unavailable' } unless data_connected?
 
-            synapses = Data::Model::Synapse.where(status: 'active').all
+            synapses = Legion::Data::Model::Synapse::Synapse.where(status: 'active').all
             return { success: true, updated: 0, skipped: 0 } if synapses.empty?
 
             graph = build_graph(synapses)
@@ -46,24 +43,25 @@ module Legion
                 blast_radius_updated_at: Time.now
               )
               updated += 1
-            rescue StandardError => e
-              log.warn("blast_radius update failed for synapse #{synapse.id}: #{e.message}")
+            rescue Sequel::DatabaseError => e
+              handle_exception(e, level: :warn, operation: :update_blast_radius, synapse_id: synapse.id)
               skipped += 1
             end
 
             { success: true, updated: updated, skipped: skipped }
           end
 
-          def blast_tier(synapse_id:)
-            Data::Model.define_synapse_model
-            synapse = Data::Model::Synapse[synapse_id]
+          def blast_tier(synapse_id:, **)
+            synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
             return nil unless synapse
 
             synapse.blast_radius
           end
 
           def blast_multiplier_for(blast_radius_tier)
-            BLAST_MULTIPLIERS.fetch(blast_radius_tier.to_s.upcase, 1.0)
+            tier = blast_radius_tier.to_s.upcase
+            key = [TIER_LOW, TIER_MED, TIER_HIGH, TIER_CRITICAL].include?(tier) ? tier.downcase.to_sym : :unknown
+            settings[:blast_radius][:multipliers][key]
           end
 
           def requires_llm_review?(blast_radius_tier)
@@ -72,10 +70,6 @@ module Legion
           end
 
           private
-
-          def data_available?
-            defined?(Legion::Data) && Legion::Settings.dig(:data, :connected)
-          end
 
           def build_graph(synapses)
             graph = Hash.new { |h, k| h[k] = [] }
@@ -88,7 +82,7 @@ module Legion
           end
 
           def bfs_reachable(synapse_id, graph)
-            synapse = Data::Model::Synapse[synapse_id]
+            synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
             return [0, 0] unless synapse&.source_function_id && synapse.target_function_id
 
             start = synapse.source_function_id
@@ -117,19 +111,17 @@ module Legion
           end
 
           def classify_tier(depth:, downstream:, throughput:)
-            if depth > 5 || downstream > 25 || throughput > 500
+            limits = settings[:blast_radius][:thresholds]
+            critical, high, med = limits.values_at(:critical, :high, :med)
+            if depth > critical[:depth] || downstream > critical[:downstream] || throughput > critical[:throughput]
               TIER_CRITICAL
-            elsif depth > 3 || downstream > 10 || throughput > 100
+            elsif depth > high[:depth] || downstream > high[:downstream] || throughput > high[:throughput]
               TIER_HIGH
-            elsif depth > 1 || downstream > 3
+            elsif depth > med[:depth] || downstream > med[:downstream]
               TIER_MED
             else
               TIER_LOW
             end
-          end
-
-          def log_warn(message)
-            log.warn(message)
           end
         end
       end

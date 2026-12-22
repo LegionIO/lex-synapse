@@ -1,40 +1,28 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require_relative '../../../../lib/legion/extensions/synapse/client'
+require 'legion/extensions/synapse/client'
 
 RSpec.describe 'Synapse::Client challenge methods' do
   let(:client) { Legion::Extensions::Synapse::Client.new }
 
-  before do
-    allow(Legion::Settings).to receive(:dig).and_return(nil)
-    allow(Legion::Settings).to receive(:dig).with(:data, :connected).and_return(true)
-    allow(Legion::Settings).to receive(:dig).with('lex-synapse', 'challenge').and_return(nil)
-    allow(Legion::Settings).to receive(:dig).with('lex-synapse', 'proposals').and_return(nil)
-  end
-
   after(:each) do
-    Legion::Extensions::Synapse::Data::Model.define_synapse_challenge_model
-    Legion::Extensions::Synapse::Data::Model.define_synapse_proposal_model
-    Legion::Extensions::Synapse::Data::Model.define_synapse_signal_model
-    Legion::Extensions::Synapse::Data::Model.define_synapse_mutation_model
-    Legion::Extensions::Synapse::Data::Model.define_synapse_model
-    Legion::Extensions::Synapse::Data::Model::SynapseChallenge.dataset.delete
-    Legion::Extensions::Synapse::Data::Model::SynapseProposal.dataset.delete
-    Legion::Extensions::Synapse::Data::Model::SynapseSignal.dataset.delete
-    Legion::Extensions::Synapse::Data::Model::SynapseMutation.dataset.delete
-    Legion::Extensions::Synapse::Data::Model::Synapse.dataset.delete
+    Legion::Data::Model::Synapse::SynapseChallenge.each(&:delete)
+    Legion::Data::Model::Synapse::SynapseProposal.each(&:delete)
+    Legion::Data::Model::Synapse::SynapseSignal.each(&:delete)
+    Legion::Data::Model::Synapse::SynapseMutation.each(&:delete)
+    Legion::Data::Model::Synapse::Synapse.each(&:delete)
   end
 
   let(:synapse) do
-    Legion::Extensions::Synapse::Data::Model::Synapse.create(
+    Legion::Data::Model::Synapse::Synapse.create(
       routing_strategy: 'direct', confidence: 0.85, status: 'active',
       origin: 'explicit', version: 1
     )
   end
 
   let(:proposal) do
-    Legion::Extensions::Synapse::Data::Model::SynapseProposal.create(
+    Legion::Data::Model::Synapse::SynapseProposal.create(
       synapse_id: synapse.id, proposal_type: 'transform_mutation',
       trigger: 'proactive', status: 'pending', rationale: 'test'
     )

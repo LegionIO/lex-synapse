@@ -1,9 +1,8 @@
 # frozen_string_literal: true
 
 require 'digest'
-require 'legion/extensions/synapse/data/models/synapse'
+require 'legion/extensions/synapse/data'
 require 'legion/extensions/synapse/helpers/knowledge'
-require 'legion/extensions/synapse/data/models/synapse_mutation'
 
 module Legion
   module Extensions
@@ -12,22 +11,11 @@ module Legion
         module Promote
           include Legion::Extensions::Synapse::Helpers::Knowledge
 
-          CONFIDENCE_THRESHOLD = 0.9
-          STABILITY_HOURS = 24
-
-          def promote(synapse_id: nil, apollo_client: nil, publish: true, **)
-            Data::Model.define_synapse_model
-            Data::Model.define_synapse_mutation_model
-            candidates = if synapse_id
-                           s = Data::Model::Synapse[synapse_id]
-                           s ? [s] : []
-                         else
-                           find_promotable
-                         end
-
-            entries = candidates.select { |synapse| promotable?(synapse) }.map { |synapse| build_knowledge_entry(synapse) }
+          def promote(synapse_id: nil, apollo_client: nil, publish: settings[:knowledge][:publish], **)
+            candidates = find_promotable(synapse_id: synapse_id)
+            entries = candidates.map { |synapse| build_knowledge_entry(synapse) }
             result = { success: true, candidates: entries, candidate_count: entries.size, promoted: [], submitted: [], errors: [] }
-            if publish && !entries.empty?
+            if publish == true && !entries.empty?
               provider = knowledge_provider(client: apollo_client)
               return result.merge(success: false, count: 0, error: 'Apollo unavailable') unless provider
 
@@ -49,21 +37,20 @@ module Legion
 
           private
 
-          def find_promotable
-            Data::Model::Synapse
-              .where { confidence >= CONFIDENCE_THRESHOLD }
-              .where(status: 'active')
-              .all
-          end
+          def find_promotable(synapse_id:)
+            knowledge = settings[:knowledge]
+            threshold = knowledge[:promotion_confidence_threshold]
+            hours = knowledge[:stability_hours]
+            unless (0.0..1.0).cover?(threshold) && hours.is_a?(Numeric) && hours.real? && hours.finite? && !hours.negative?
+              raise ArgumentError, 'invalid extensions.synapse.knowledge promotion confidence or stability period'
+            end
 
-          def promotable?(synapse)
-            return false if synapse.confidence < CONFIDENCE_THRESHOLD
-            return false unless synapse.status == 'active'
-
-            cutoff = Time.now - (STABILITY_HOURS * 3600)
-            return false if synapse.created_at > cutoff
-
-            synapse.mutations_dataset.where { created_at > cutoff }.none?
+            cutoff = Time.now - (hours * 3600)
+            candidates = Legion::Data::Model::Synapse::Synapse.where(status: 'active')
+                                                              .where { (confidence >= threshold) & (created_at <= cutoff) }
+            candidates = candidates.where(id: synapse_id) if synapse_id
+            recent = Legion::Data::Model::Synapse::SynapseMutation.where { created_at > cutoff }.select(:synapse_id)
+            candidates.exclude(id: recent).all
           end
 
           def build_knowledge_entry(synapse)

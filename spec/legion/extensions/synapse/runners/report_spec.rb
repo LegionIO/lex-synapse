@@ -1,13 +1,13 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require_relative '../../../../../lib/legion/extensions/synapse/runners/report'
+require 'legion/extensions/synapse/client'
 
 RSpec.describe Legion::Extensions::Synapse::Runners::Report do
   subject(:reporter) { Object.new.extend(described_class) }
 
   let(:synapse) do
-    Legion::Extensions::Synapse::Data::Model::Synapse.create(
+    Legion::Data::Model::Synapse::Synapse.create(
       routing_strategy:    'direct',
       confidence:          0.7,
       baseline_throughput: 1.0,
@@ -18,12 +18,21 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Report do
   end
 
   after do
-    Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: synapse.id).delete
-    Legion::Extensions::Synapse::Data::Model::SynapseMutation.where(synapse_id: synapse.id).delete
+    Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).delete
+    Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).delete
     synapse.delete
   end
 
   describe '#report' do
+    it 'keeps rule bodies and private human feedback out of tool results' do
+      synapse.update(attention: 'private rule', transform: 'private template')
+      client = Legion::Extensions::Synapse::Client.new
+      private_input = { reports: [{ id: 'private report' }], identity: 'private subject' }
+      results = [client.report(synapse_id: synapse.id, **private_input), client.gaia_summary(**private_input), client.gaia_reflection(**private_input)]
+      expect(results).to all(include(success: true))
+      expect(Legion::JSON.dump(results)).not_to include('private')
+    end
+
     context 'with nonexistent synapse' do
       it 'returns error' do
         result = reporter.report(synapse_id: 99_999)
@@ -82,14 +91,14 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Report do
     context 'with signals' do
       before do
         3.times do
-          Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
+          Legion::Data::Model::Synapse::SynapseSignal.create(
             synapse_id:         synapse.id,
             passed_attention:   true,
             transform_success:  true,
             downstream_outcome: 'success'
           )
         end
-        Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
+        Legion::Data::Model::Synapse::SynapseSignal.create(
           synapse_id:         synapse.id,
           passed_attention:   true,
           transform_success:  true,
@@ -111,16 +120,16 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Report do
     context 'with unresolved and completed outcomes' do
       it 'excludes unknown outcomes from the completion denominator' do
         %w[success success failed].each do |outcome|
-          Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
+          Legion::Data::Model::Synapse::SynapseSignal.create(
             synapse_id: synapse.id, downstream_outcome: outcome, transform_success: true
           )
         end
         5.times do
-          Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
+          Legion::Data::Model::Synapse::SynapseSignal.create(
             synapse_id: synapse.id, transform_success: true
           )
         end
-        Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
+        Legion::Data::Model::Synapse::SynapseSignal.create(
           synapse_id: synapse.id, downstream_outcome: 'failed', created_at: Time.now - 90_000
         )
         expect(reporter.report(synapse_id: synapse.id)).to include(
@@ -131,7 +140,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Report do
       end
 
       it 'distinguishes successful evaluation from downstream completion' do
-        Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
+        Legion::Data::Model::Synapse::SynapseSignal.create(
           synapse_id: synapse.id, transform_success: true
         )
         expect(reporter.report(synapse_id: synapse.id)).to include(
@@ -141,7 +150,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Report do
       end
 
       it 'reports a real zero rate when all completed outcomes failed' do
-        Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
+        Legion::Data::Model::Synapse::SynapseSignal.create(
           synapse_id: synapse.id, downstream_outcome: 'failed'
         )
         expect(reporter.report(synapse_id: synapse.id)).to include(
@@ -152,7 +161,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Report do
 
     context 'with a mutation' do
       before do
-        Legion::Extensions::Synapse::Data::Model::SynapseMutation.create(
+        Legion::Data::Model::Synapse::SynapseMutation.create(
           synapse_id:    synapse.id,
           version:       2,
           mutation_type: 'confidence_changed',

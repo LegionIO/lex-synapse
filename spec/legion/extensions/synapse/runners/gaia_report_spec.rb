@@ -1,13 +1,14 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require_relative '../../../../../lib/legion/extensions/synapse/runners/gaia_report'
+require 'legion/extensions/synapse/client'
+require 'legion/extensions/synapse/runners/gaia_report'
 
 RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport do
-  subject(:reporter) { Object.new.extend(described_class) }
+  subject(:reporter) { Legion::Extensions::Synapse::Client.new }
 
   def make_synapse(status: 'active', confidence: 0.7, origin: 'explicit')
-    Legion::Extensions::Synapse::Data::Model::Synapse.create(
+    Legion::Data::Model::Synapse::Synapse.create(
       routing_strategy:    'direct',
       confidence:          confidence,
       baseline_throughput: 1.0,
@@ -18,8 +19,8 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport do
   end
 
   after(:each) do
-    Legion::Extensions::Synapse::Data::Model::SynapseMutation.dataset.delete
-    Legion::Extensions::Synapse::Data::Model::Synapse.dataset.delete
+    Legion::Data::Model::Synapse::SynapseMutation.each(&:delete)
+    Legion::Data::Model::Synapse::Synapse.each(&:delete)
   end
 
   describe '#gaia_summary' do
@@ -192,7 +193,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport do
     context 'with recent mutations' do
       before do
         2.times do
-          Legion::Extensions::Synapse::Data::Model::SynapseMutation.create(
+          Legion::Data::Model::Synapse::SynapseMutation.create(
             synapse_id:    synapse.id,
             version:       2,
             mutation_type: 'confidence_changed',
@@ -200,7 +201,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport do
             outcome:       nil
           )
         end
-        Legion::Extensions::Synapse::Data::Model::SynapseMutation.create(
+        Legion::Data::Model::Synapse::SynapseMutation.create(
           synapse_id:    synapse.id,
           version:       3,
           mutation_type: 'route_changed',

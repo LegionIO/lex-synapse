@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require 'legion/logging/helper'
+require 'legion/data/helper'
 require 'legion/extensions/synapse/client'
 require 'legion/extensions/conditioner/client'
 require 'legion/extensions/transformer/client'
@@ -13,11 +13,10 @@ module Legion
         @event_mutex = Mutex.new
 
         class << self
-          include Legion::Logging::Helper
+          include Legion::Data::Helper
 
           def evaluate_relationship(relationship_id:, payload:, **)
-            Legion::Extensions::Synapse::Data::Model.define_synapse_model
-            synapse = Legion::Extensions::Synapse::Data::Model::Synapse.first(relationship_id: relationship_id)
+            synapse = Legion::Data::Model::Synapse::Synapse.first(relationship_id: relationship_id)
             return { wrapped: false } unless synapse
 
             client = Legion::Extensions::Synapse::Client.new(
@@ -34,11 +33,10 @@ module Legion
             raise ArgumentError, 'task_id is required' if task_id.nil?
             raise ArgumentError, 'target runner and function are required' if runner_class.to_s.empty? || function.to_s.empty?
 
-            Legion::Extensions::Synapse::Data::Model.define_synapse_signal_model
             identity = { task_id: task_id, target_runner_class: runner_class.to_s, target_function: function.to_s }
-            updated = Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(id: signal_id)
-                                                                             .where(Sequel.|({ task_id: nil, downstream_outcome: nil },
-                                                                                             identity)).update(identity)
+            updated = Legion::Data::Model::Synapse::SynapseSignal.where(id: signal_id)
+                                                                 .where(Sequel.|({ task_id: nil, downstream_outcome: nil },
+                                                                                 identity)).update(identity)
             raise Sequel::Error, 'evaluation signal is missing or already correlated to another task' if updated.zero?
 
             { success: true, signal_id: signal_id, task_id: task_id }
@@ -48,11 +46,10 @@ module Legion
             raise ArgumentError, 'invalid task outcome' unless %i[success failed].include?(outcome)
             return { recorded: 0 } unless task_id
 
-            Legion::Extensions::Synapse::Data::Model.define_synapse_signal_model
-            # Data may be unavailable during host startup/shutdown; model definitions are lazy.
-            return { recorded: 0 } unless Legion::Extensions::Synapse::Data::Model.const_defined?(:SynapseSignal, false)
+            # The optional host can emit events before connecting Data or after shutdown.
+            return { recorded: 0 } unless data_connected?
 
-            model = Legion::Extensions::Synapse::Data::Model::SynapseSignal
+            model = Legion::Data::Model::Synapse::SynapseSignal
             recorded = 0
             model.where(task_id: task_id, downstream_outcome: nil,
                         target_runner_class: runner_class.to_s, target_function: function.to_s).all.each do |signal|
@@ -84,12 +81,11 @@ module Legion
             # Only the outcome claim and its confidence credit are atomic; pain/revert
             # never run within an outer outcome transaction.
             signal.db.transaction do
-              changed = signal.class.where(id: signal.id, downstream_outcome: nil).update(
+              changed = Legion::Data::Model::Synapse::SynapseSignal.where(id: signal.id, downstream_outcome: nil).update(
                 downstream_outcome: 'success', success_credit_pending: false
               )
               if changed.positive? && signal.success_credit_pending
-                Legion::Extensions::Synapse::Data::Model.define_synapse_model
-                synapse = Legion::Extensions::Synapse::Data::Model::Synapse[signal.synapse_id]
+                synapse = Legion::Data::Model::Synapse::Synapse[signal.synapse_id]
                 Legion::Extensions::Synapse::Helpers::Confidence.adjust_persisted(synapse: synapse, event: :success)
               end
               changed

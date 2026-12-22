@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require_relative '../../../../../lib/legion/extensions/synapse/runners/promote'
+require 'legion/extensions/synapse/client'
+require 'legion/extensions/synapse/runners/promote'
 
 RSpec.describe Legion::Extensions::Synapse::Runners::Promote do
   let(:apollo) { double('Apollo', ingest: { success: true, entry_id: 7 }) }
@@ -10,10 +11,10 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Promote do
     allow(promoter).to receive(:knowledge_provider).and_return(apollo)
   end
 
-  subject(:promoter) { Object.new.extend(described_class) }
+  subject(:promoter) { Legion::Extensions::Synapse::Client.new }
 
   def make_synapse(confidence: 0.95, status: 'active', origin: 'explicit')
-    Legion::Extensions::Synapse::Data::Model::Synapse.create(
+    Legion::Data::Model::Synapse::Synapse.create(
       source_function_id:  10,
       target_function_id:  20,
       routing_strategy:    'direct',
@@ -27,8 +28,8 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Promote do
   end
 
   after(:each) do
-    Legion::Extensions::Synapse::Data::Model::SynapseMutation.dataset.delete
-    Legion::Extensions::Synapse::Data::Model::Synapse.dataset.delete
+    Legion::Data::Model::Synapse::SynapseMutation.each(&:delete)
+    Legion::Data::Model::Synapse::Synapse.each(&:delete)
   end
 
   describe '#promote' do
@@ -106,7 +107,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Promote do
 
       before do
         synapse
-        Legion::Extensions::Synapse::Data::Model::SynapseMutation.create(
+        Legion::Data::Model::Synapse::SynapseMutation.create(
           synapse_id:    synapse.id,
           version:       2,
           mutation_type: 'confidence_changed',

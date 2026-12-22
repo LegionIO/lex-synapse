@@ -1,13 +1,14 @@
 # frozen_string_literal: true
 
+require 'legion/transport'
+
 module Legion
   module Extensions
     module Synapse
       module Transport
         module Exchanges
-          if defined?(Legion::Transport::Exchanges::Task)
-            class Synapse < Legion::Transport::Exchanges::Task
-            end
+          class Synapse < Legion::Transport::Exchange
+            def exchange_name(**) = 'lex.synapse'
           end
         end
       end

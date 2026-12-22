@@ -1,14 +1,15 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require_relative '../../../../../lib/legion/extensions/synapse/runners/evaluate'
-require_relative '../../../../../lib/legion/extensions/synapse/helpers/proposals'
+require 'legion/extensions/synapse/client'
+require 'legion/extensions/synapse/runners/evaluate'
+require 'legion/extensions/synapse/helpers/proposals'
 
 RSpec.describe Legion::Extensions::Synapse::Runners::Evaluate do
-  subject(:evaluator) { Object.new.extend(described_class) }
+  subject(:evaluator) { Legion::Extensions::Synapse::Client.new }
 
   let(:synapse) do
-    Legion::Extensions::Synapse::Data::Model::Synapse.create(
+    Legion::Data::Model::Synapse::Synapse.create(
       routing_strategy:    'direct',
       confidence:          0.7,
       baseline_throughput: 1.0,
@@ -27,7 +28,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Evaluate do
   end
 
   after do
-    Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: synapse.id).delete
+    Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).delete
     synapse.delete
   end
 
@@ -65,7 +66,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Evaluate do
       it 'records a signal' do
         expect do
           evaluator.evaluate(synapse_id: synapse.id, payload: { foo: 'bar' })
-        end.to change { Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: synapse.id).count }.by(1)
+        end.to change { Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).count }.by(1)
       end
 
       it 'adjusts confidence upward on success' do
@@ -89,8 +90,8 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Evaluate do
         expect(result).to include(success: false, passed: false, transformed: false, result: { a: 1 })
         expect(result[:error]).not_to be_nil
         expect(synapse.refresh.confidence).to eq(0.85)
-        expect(synapse.signals_dataset.count).to eq(0)
-        expect(synapse.proposals_dataset.count).to eq(0)
+        expect(Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).count).to eq(0)
+        expect(Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: synapse.id).count).to eq(0)
       end
 
       it 'does not credit or penalize a configured transform without a transformer' do
@@ -100,8 +101,8 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Evaluate do
         expect(result).to include(success: false, passed: true, transformed: false, result: { a: 1 })
         expect(result[:error]).not_to be_nil
         expect(synapse.refresh.confidence).to eq(0.85)
-        expect(synapse.signals_dataset.count).to eq(0)
-        expect(synapse.proposals_dataset.count).to eq(0)
+        expect(Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).count).to eq(0)
+        expect(Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: synapse.id).count).to eq(0)
       end
 
       it 'preserves observe pass-through without learning from unavailable attention' do
@@ -110,7 +111,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Evaluate do
 
         expect(result).to include(success: true, passed: true, transformed: false, mode: :observe, result: { a: 1 })
         expect(synapse.refresh.confidence).to eq(0.1)
-        expect(synapse.signals_dataset.count).to eq(0)
+        expect(Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).count).to eq(0)
       end
 
       it 'does not require a transformer when confidence does not permit transforming' do
@@ -161,7 +162,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Evaluate do
         end
         expect(synapse.reload.confidence).to eq(0.1)
         expect(synapse.consecutive_successes).to eq(7)
-        expect(synapse.signals_dataset.select_map(:passed_attention)).to all(be false)
+        expect(Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).select_map(:passed_attention)).to all(be false)
       end
 
       it 'does not promote an observing synapse with no attention rule' do
@@ -179,7 +180,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Evaluate do
           expect(result[:passed]).to be false
           expect(synapse.reload.confidence).to eq(confidence)
           expect(synapse.consecutive_successes).to eq(7)
-          expect(synapse.signals_dataset.first.passed_attention).to be false
+          expect(Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).first.passed_attention).to be false
         end
       end
     end
@@ -241,20 +242,19 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Evaluate do
 
     context 'in AUTONOMOUS mode with proposal hook' do
       let(:proposal_synapse) do
-        Legion::Extensions::Synapse::Data::Model::Synapse.create(
+        Legion::Data::Model::Synapse::Synapse.create(
           routing_strategy: 'direct', confidence: 0.85, baseline_throughput: 1.0,
           origin: 'explicit', status: 'active', version: 1
         )
       end
 
       after do
-        Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(synapse_id: proposal_synapse.id).delete
-        Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: proposal_synapse.id).delete
+        Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: proposal_synapse.id).delete
+        Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: proposal_synapse.id).delete
         proposal_synapse.delete
       end
 
       it 'calls propose_reactive when synapse is autonomous' do
-        allow(Legion::Extensions::Synapse::Helpers::Proposals).to receive(:reactive?).and_return(true)
         allow(transformer_client).to receive(:transform).and_return({ success: true, result: { template: 'x' } })
 
         result = evaluator.evaluate(
@@ -262,27 +262,26 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Evaluate do
           transformer_client: transformer_client
         )
         expect(result[:success]).to be true
-        proposals = Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(synapse_id: proposal_synapse.id)
+        proposals = Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: proposal_synapse.id)
         expect(proposals.count).to be >= 1
       end
 
       it 'does not propose when confidence is below autonomous threshold' do
         proposal_synapse.update(confidence: 0.5)
-        allow(Legion::Extensions::Synapse::Helpers::Proposals).to receive(:reactive?).and_return(true)
 
         evaluator.evaluate(synapse_id: proposal_synapse.id, payload: { a: 1 })
-        proposals = Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(synapse_id: proposal_synapse.id)
+        proposals = Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: proposal_synapse.id)
         expect(proposals.count).to eq(0)
       end
 
       it 'does not propose when proposals are disabled' do
-        allow(Legion::Extensions::Synapse::Helpers::Proposals).to receive(:reactive?).and_return(false)
-
-        evaluator.evaluate(
-          synapse_id: proposal_synapse.id, payload: { a: 1 },
-          transformer_client: transformer_client
-        )
-        proposals = Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(synapse_id: proposal_synapse.id)
+        Legion::Settings.with_overlay(extensions: { synapse: { proposals: { reactive: false } } }) do
+          evaluator.evaluate(
+            synapse_id: proposal_synapse.id, payload: { a: 1 },
+            transformer_client: transformer_client
+          )
+        end
+        proposals = Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: proposal_synapse.id)
         expect(proposals.count).to eq(0)
       end
     end

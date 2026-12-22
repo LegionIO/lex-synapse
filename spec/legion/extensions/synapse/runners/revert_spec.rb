@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require_relative '../../../../../lib/legion/extensions/synapse/runners/mutate'
-require_relative '../../../../../lib/legion/extensions/synapse/runners/revert'
+require 'legion/extensions/synapse/runners/mutate'
+require 'legion/extensions/synapse/runners/revert'
 
 RSpec.describe Legion::Extensions::Synapse::Runners::Revert do
   subject(:reverter) { Object.new.extend(described_class) }
@@ -10,7 +10,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Revert do
   let(:mutator) { Object.new.extend(Legion::Extensions::Synapse::Runners::Mutate) }
 
   let(:synapse) do
-    Legion::Extensions::Synapse::Data::Model::Synapse.create(
+    Legion::Data::Model::Synapse::Synapse.create(
       routing_strategy:    'direct',
       confidence:          0.7,
       baseline_throughput: 1.0,
@@ -21,7 +21,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Revert do
   end
 
   after do
-    Legion::Extensions::Synapse::Data::Model::SynapseMutation.where(synapse_id: synapse.id).delete
+    Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).delete
     synapse.delete
   end
 
@@ -54,8 +54,8 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Revert do
       end
 
       it 'rejects duplicate legacy versions instead of selecting an arbitrary snapshot' do
-        original = synapse.mutations_dataset.first
-        duplicate = Legion::Extensions::Synapse::Data::Model::SynapseMutation.create(
+        original = Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).first
+        duplicate = Legion::Data::Model::Synapse::SynapseMutation.create(
           original.values.except(:id).merge(before_state: Legion::JSON.dump(Legion::JSON.load(original.before_state).merge(confidence: 0.2)))
         )
         before = synapse.refresh.values
@@ -64,7 +64,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Revert do
         result = reverter.revert(synapse_id: synapse.id, mutation_id: duplicate.id)
         expect(result[:success]).to be(true)
         expect(synapse.refresh.confidence).to eq(0.2)
-        expect(synapse.mutations_dataset.count).to eq(3)
+        expect(Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).count).to eq(3)
       end
 
       it 'keeps identifiers increasing through repeated branches' do
@@ -72,7 +72,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Revert do
           expect(reverter.revert(synapse_id: synapse.id)[:success]).to be(true)
           mutator.mutate(synapse_id: synapse.id, mutation_type: 'confidence_changed', changes: { confidence: 0.6 }, trigger: 'manual')
         end
-        expect(synapse.mutations_dataset.order(:id).select_map(:version)).to eq((2..8).to_a)
+        expect(Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).order(:id).select_map(:version)).to eq((2..8).to_a)
       end
 
       it 'allows mutation and reversion again after history has branched' do
@@ -87,28 +87,28 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Revert do
 
         expect(result).to include(success: true, reverted_to: 1)
         expect(synapse.refresh.confidence).to eq(0.75)
-        versions = synapse.mutations_dataset.order(:version).select_map(:version)
+        versions = Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).order(:version).select_map(:version)
         expect(versions).to eq([2, 3, 4, 5])
       end
 
       it 'records the actual state being reverted rather than a stale mutation snapshot' do
         synapse.update(confidence: 0.4)
         reverter.revert(synapse_id: synapse.id)
-        audit = synapse.mutations_dataset.order(Sequel.desc(:id)).first
+        audit = Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).order(Sequel.desc(:id)).first
 
         expect(Legion::JSON.load(audit.before_state)[:confidence]).to eq(0.4)
         expect(Legion::JSON.load(audit.after_state)[:confidence]).to eq(0.7)
       end
 
       it 'rolls back restored state and outcome if the revert history cannot be saved' do
-        allow(Legion::Extensions::Synapse::Data::Model::SynapseMutation).to receive(:create).and_raise(Sequel::DatabaseError, 'write failed')
+        allow(Legion::Data::Model::Synapse::SynapseMutation).to receive(:create).and_raise(Sequel::DatabaseError, 'write failed')
 
         expect { reverter.revert(synapse_id: synapse.id) }.to raise_error(Sequel::DatabaseError)
 
         expect(synapse.refresh.confidence).to eq(0.9)
         expect(synapse.version).to eq(2)
-        expect(synapse.mutations_dataset.first.outcome).not_to eq('reverted')
-        expect(synapse.mutations_dataset.count).to eq(1)
+        expect(Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).first.outcome).not_to eq('reverted')
+        expect(Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).count).to eq(1)
       end
 
       # to_version identifies the mutation whose before_state should be restored.
@@ -134,7 +134,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Revert do
 
       it 'marks mutation as reverted' do
         reverter.revert(synapse_id: synapse.id, to_version: 2)
-        mutation = Legion::Extensions::Synapse::Data::Model::SynapseMutation.where(
+        mutation = Legion::Data::Model::Synapse::SynapseMutation.where(
           synapse_id: synapse.id,
           version:    2
         ).first
@@ -144,7 +144,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Revert do
       it 'creates a revert mutation record' do
         expect do
           reverter.revert(synapse_id: synapse.id, to_version: 2)
-        end.to change { Legion::Extensions::Synapse::Data::Model::SynapseMutation.where(synapse_id: synapse.id).count }.by(1)
+        end.to change { Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).count }.by(1)
       end
 
       it 'returns synapse_id' do

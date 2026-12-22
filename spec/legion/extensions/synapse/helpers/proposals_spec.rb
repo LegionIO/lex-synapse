@@ -2,16 +2,9 @@
 
 require 'spec_helper'
 require 'legion/extensions/synapse/client'
-require_relative '../../../../../lib/legion/extensions/synapse/helpers/proposals'
+require 'legion/extensions/synapse/helpers/proposals'
 
 RSpec.describe Legion::Extensions::Synapse::Helpers::Proposals do
-  around do |example|
-    original = Legion::Settings[:extensions]
-    example.run
-  ensure
-    Legion::Settings.loader.settings[:extensions] = original
-  end
-
   describe 'constants' do
     it 'defines VALID_PROPOSAL_TYPES' do
       expect(described_class::VALID_PROPOSAL_TYPES).to include('llm_transform', 'attention_mutation',
@@ -26,8 +19,8 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::Proposals do
       expect(described_class::VALID_STATUSES).to include('pending', 'approved', 'rejected', 'applied', 'expired')
     end
 
-    it 'defines DEFAULT_SETTINGS' do
-      expect(described_class::DEFAULT_SETTINGS).to include(
+    it 'defines extension defaults' do
+      expect(Legion::Extensions::Synapse.default_settings[:proposals]).to include(
         enabled: true, reactive: true, proactive: true,
         proactive_interval: 300, max_per_run: 3
       )
@@ -35,82 +28,40 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::Proposals do
   end
 
   describe '.settings' do
-    context 'when Legion::Settings returns a hash' do
-      before do
-        Legion::Settings.loader.settings[:extensions] = { synapse: { proposals: { enabled: false, max_per_run: 5 } } }
-      end
+    it 'uses the default settings for both kinds of proposals' do
+      expect(described_class.settings[:proposals]).to include(enabled: true, max_per_run: 3, proactive_interval: 300)
+      expect(described_class.settings[:proposals][:llm_engine_options]).to eq(temperature: 0.3, max_tokens: 1024)
+      expect(described_class.reactive?).to be true
+      expect(described_class.proactive?).to be true
+    end
 
-      it 'disables proposal generation through a standalone client without replacing Settings.dig' do
-        result = Legion::Extensions::Synapse::Client.new.propose_reactive(
+    it 'disables both proposal paths on a standalone client without losing other values' do
+      Legion::Settings.with_overlay(extensions: { synapse: { proposals: { enabled: false, max_per_run: 5 } } }) do
+        expect(described_class.settings[:proposals]).to include(enabled: false, max_per_run: 5, proactive_interval: 300)
+        expect(described_class.reactive?).to be false
+        expect(described_class.proactive?).to be false
+        client = Legion::Extensions::Synapse::Client.new
+        result = client.propose_reactive(
           synapse: nil, payload: {}, signal_id: nil, attention_result: {}, transform_result: {},
           transformer_client: Object.new
         )
         expect(result).to eq(proposals: [])
-      end
-
-      it 'merges with defaults' do
-        result = described_class.settings
-        expect(result[:enabled]).to be false
-        expect(result[:max_per_run]).to eq(5)
-        expect(result[:proactive_interval]).to eq(300)
+        expect(client.propose_proactive).to eq(proposals: [])
       end
     end
 
-    context 'when Legion::Settings returns nil' do
-      before do
-        Legion::Settings.loader.settings[:extensions] = { synapse: { proposals: {} } }
-      end
-
-      it 'returns defaults' do
-        result = described_class.settings
-        expect(result[:enabled]).to be true
-        expect(result[:max_per_run]).to eq(3)
+    it 'can disable proactive analysis independently' do
+      Legion::Settings.with_overlay(extensions: { synapse: { proposals: { proactive: false } } }) do
+        expect(described_class.proactive?).to be false
+        expect(described_class.reactive?).to be true
       end
     end
-  end
 
-  describe '.enabled?' do
-    it 'returns true when enabled setting is true' do
-      allow(described_class).to receive(:settings).and_return(described_class::DEFAULT_SETTINGS)
-      expect(described_class.enabled?).to be true
-    end
-
-    it 'returns false when enabled setting is false' do
-      allow(described_class).to receive(:settings).and_return(described_class::DEFAULT_SETTINGS.merge(enabled: false))
-      expect(described_class.enabled?).to be false
-    end
-  end
-
-  describe '.reactive?' do
-    it 'returns true when both enabled and reactive are true' do
-      allow(described_class).to receive(:settings).and_return(described_class::DEFAULT_SETTINGS)
-      expect(described_class.reactive?).to be true
-    end
-
-    it 'returns false when enabled is false' do
-      allow(described_class).to receive(:settings).and_return(described_class::DEFAULT_SETTINGS.merge(enabled: false))
-      expect(described_class.reactive?).to be false
-    end
-  end
-
-  describe '.proactive?' do
-    it 'returns true when both enabled and proactive are true' do
-      allow(described_class).to receive(:settings).and_return(described_class::DEFAULT_SETTINGS)
-      expect(described_class.proactive?).to be true
-    end
-
-    it 'returns false when proactive is false' do
-      allow(described_class).to receive(:settings).and_return(described_class::DEFAULT_SETTINGS.merge(proactive: false))
-      expect(described_class.proactive?).to be false
-    end
-  end
-
-  describe '.llm_engine_options' do
-    it 'returns default engine options' do
-      allow(described_class).to receive(:settings).and_return(described_class::DEFAULT_SETTINGS)
-      opts = described_class.llm_engine_options
-      expect(opts[:temperature]).to eq(0.3)
-      expect(opts[:max_tokens]).to eq(1024)
+    it 'can disable reactive learning independently' do
+      Legion::Settings.with_overlay(extensions: { synapse: { proposals: { reactive: false } } }) do
+        expect(described_class.reactive?).to be false
+        expect(described_class.proactive?).to be true
+      end
     end
   end
 end
