@@ -5,6 +5,7 @@ require 'legion/data/model'
 require 'legion/json/helper'
 require 'legion/logging/helper'
 require 'legion/settings/helper'
+require 'legion/extensions/synapse/helpers/challenge'
 require 'legion/extensions/synapse/helpers/relationship_wrapper'
 
 module Legion
@@ -30,7 +31,7 @@ module Legion
             return false unless available? && synapse.id == review_route_id
 
             parent_id = review_task[:parent_id]
-            return false unless parent_id.is_a?(Integer) && parent_id.positive?
+            return false unless parent_id.is_a?(Integer) && parent_id > @after_task_id
             return false unless evaluation_key == "task:#{parent_id}:relationship:#{synapse.relationship_id}:child:0"
 
             source = Legion::Data::Model::Task.where(id: parent_id, function_id: synapse.source_function_id, tenant_id: review_task[:tenant_id],
@@ -41,7 +42,7 @@ module Legion
           def review(status:, task_id:, parent_id:, master_id:, **context)
             skipped = { success: false, status: 'task.skipped', reason: :unverified_review }
             return skipped unless status == 'ready' && task_id.is_a?(Integer) && parent_id.is_a?(Integer)
-            return skipped unless available?
+            return skipped unless available? && review_route_id && parent_id > @after_task_id
 
             row = review_deliveries.where(Sequel[:tasks][:id] => task_id, Sequel[:tasks][:status] => %w[task.queued task.running],
                                           Sequel[:synapse_signals][:downstream_outcome] => nil).first
@@ -49,33 +50,32 @@ module Legion
             return skipped unless parent_id == row[:parent_id] && master_id == row[:master_id]
             return skipped if context.key?(:tenant_id) && context[:tenant_id] != row[:tenant_id]
 
-            result = summarize(tenant_id: row[:tenant_id], review_task_id: task_id)
+            result = summarize(tenant_id: row[:tenant_id], review_task_id: task_id, review_signal_id: row[:signal_id])
             log.info("review_workflow task_id=#{task_id} measured=#{result[:measured]} checks=#{result[:checks].size} " \
                      "recoveries=#{result[:recoveries].size}")
             result
           end
 
-          def history(tenant_id:, limit:, since:, **)
+          def history(tenant_id:, limit:, since:, include_reviews: false, **)
             raise ArgumentError, 'workflow review tenant_id must be a string or nil' unless valid_tenant?(tenant_id: tenant_id)
 
-            empty = { success: true, checks: [], recoveries: [] }
-            return empty.merge(success: false, reason: :unavailable) unless available?
-            return empty unless review_route_id
+            include_reviews = include_reviews == true
+            result = { success: true, checks: [], recoveries: [] }
+            result[:reviews] = [] if include_reviews
+            return result.merge(success: false, reason: :unavailable) unless available?
+            return result unless review_route_id
 
             limit ||= @policy[:max_checks]
             since ||= @now - @policy[:window_seconds]
             raise ArgumentError, 'workflow review limit must be positive' unless limit.is_a?(Integer) && limit.positive?
             raise ArgumentError, 'workflow review cutoff must be a Time' unless since.is_a?(Time)
 
-            row = completed_reviews.where(Sequel[:tasks][:tenant_id] => tenant_id).first
-            return empty unless row
+            count = include_reviews ? [limit, @policy[:max_checks]].min : 1
+            rows = completed_reviews.where(Sequel[:tasks][:tenant_id] => tenant_id).limit(count).all
+            return result if rows.empty?
 
-            verified = verified_report(row: row)
-            %i[checks recoveries].each do |key|
-              recent = verified.fetch(key).select { |entry| entry[:latest_at] >= since.to_i }
-              empty[key] = recent.first(limit).map { |entry| with_review_ids(entry: entry, tenant_id: tenant_id) }
-            end
-            empty
+            result[:reviews] = rows.filter_map { |row| review_summary(row: row, since: since) } if include_reviews
+            result.merge(recent_findings(row: rows.first, limit: limit, since: since, include_reviews: include_reviews))
           end
 
           def available?(**)
@@ -99,7 +99,11 @@ module Legion
             wrapper = Legion::Extensions::Synapse::Helpers::RelationshipWrapper
             ids = Legion::Data::Model::Relationship.where(name: wrapper::REVIEW_NAME, relationship_type: wrapper::REVIEW_TYPE, active: true)
                                                    .limit(2).select_map(:id)
-            @review_route_id = wrapper.status(relationship_id: ids.first)[:synapse_id] if ids.one?
+            return unless ids.one?
+
+            status = wrapper.status(relationship_id: ids.first)
+            @after_task_id = status.fetch(:after_task_id, 0)
+            @review_route_id = status[:synapse_id]
           end
 
           def completed_reviews(**)
@@ -111,10 +115,8 @@ module Legion
 
           def verified_report(row:, through_signal_id: nil, **)
             empty = { checks: [], recoveries: [] }
-            return empty unless valid_key?(row: row) && ready_receipt?(value: row[:source_receipt])
-
-            reported = json_load(row.fetch(:results))
-            return empty unless reported.is_a?(Hash) && reported[:success] == true && reported[:measured] == true
+            reported = saved_report(row: row)
+            return empty unless reported && reported[:measured] == true
 
             actual = summarize(tenant_id: row[:tenant_id], review_task_id: row[:task_id], through_signal_id: through_signal_id)
             empty.each_key do |kind|
@@ -122,9 +124,6 @@ module Legion
 
               empty[kind] = actual[kind] & reported[kind].first(@policy[:max_checks])
             end
-            empty
-          rescue Legion::JSON::ParseError => e
-            handle_exception(e, level: :warn, operation: :read_workflow_review, task_id: row[:task_id])
             empty
           end
 
@@ -170,6 +169,40 @@ module Legion
           end
 
           private
+
+          def recent_findings(row:, limit:, since:, include_reviews:)
+            verified_report(row: row).transform_values do |entries|
+              recent = entries.select { |entry| entry[:latest_at] >= since.to_i }
+              recent.first(limit).map { |entry| with_review_ids(entry: entry, tenant_id: row[:tenant_id], include_reviews: include_reviews) }
+            end
+          end
+
+          def saved_report(row:)
+            return unless valid_key?(row: row) && ready_receipt?(value: row[:source_receipt])
+
+            result = json_load(row.fetch(:results))
+            result if result.is_a?(Hash) && result[:success] == true
+          rescue Legion::JSON::ParseError => e
+            handle_exception(e, level: :warn, operation: :read_workflow_review, task_id: row[:task_id])
+            nil
+          end
+
+          # Later deliveries invalidate a current recommendation but must not
+          # turn a verified earlier idle run into an apparent missing job.
+          def review_summary(row:, since:)
+            return if row[:created_at] < since
+
+            reported = saved_report(row: row)
+            return unless reported
+
+            through = reported.fetch(:through_signal_id, row[:signal_id])
+            return unless through.is_a?(Integer) && through >= row[:signal_id]
+
+            actual = summarize(tenant_id: row[:tenant_id], review_task_id: row[:task_id], through_signal_id: through)
+            return unless reported.slice(*actual.keys) == actual
+
+            { task_id: row[:task_id], measured: actual[:measured], check_count: actual[:checks].size, recovery_count: actual[:recoveries].size }
+          end
 
           def valid_tenant?(tenant_id:)
             tenant_id.nil? || (tenant_id.is_a?(String) && !tenant_id.empty?)
@@ -224,7 +257,7 @@ module Legion
               .naked
           end
 
-          def summarize(tenant_id:, review_task_id:, through_signal_id: nil)
+          def summarize(tenant_id:, review_task_id:, through_signal_id: nil, review_signal_id: nil)
             candidates = observations(tenant_id: tenant_id)
             candidates = candidates.where(Sequel[:synapse_signals][:id] <= through_signal_id) if through_signal_id
             rows = candidates.reverse_order(Sequel[:synapse_signals][:id]).limit(@policy[:history_limit]).all
@@ -233,7 +266,10 @@ module Legion
               episode(history: history.reverse, review_task_id: review_task_id)
             end
             recoveries, checks = episodes.partition { |entry| entry.key?(:recovery_id) }
-            { success: true, measured: rows.any?, checks: checks.first(@policy[:max_checks]), recoveries: recoveries.first(@policy[:max_checks]) }
+            result = { success: true, measured: rows.any?, checks: checks.first(@policy[:max_checks]), recoveries: recoveries.first(@policy[:max_checks]) }
+            # A queued review can see deliveries accepted after its own signal.
+            result[:through_signal_id] = rows.first[:signal_id] if review_signal_id && rows.any? && rows.first[:signal_id] > review_signal_id
+            result
           end
 
           def episode(history:, review_task_id:)
@@ -254,13 +290,14 @@ module Legion
             entry
           end
 
-          def with_review_ids(entry:, tenant_id:)
+          def with_review_ids(entry:, tenant_id:, include_reviews:)
             proposal = prior_review(entry: entry, tenant_id: tenant_id)
             return entry unless proposal
 
             vote = Legion::Data::Model::Synapse::SynapseChallenge.first(proposal_id: proposal.id, challenger_type: 'workflow')
-            grade = vote.outcome if vote&.resolved_at && %w[correct incorrect].include?(vote.outcome)
-            entry.merge(proposal_id: proposal.id, challenge_id: vote&.id, challenge_outcome: grade).compact
+            grade = vote.outcome if vote&.resolved_at && Legion::Extensions::Synapse::Helpers::Challenge::VALID_OUTCOMES.include?(vote.outcome)
+            verdict = vote.verdict if include_reviews && vote && Legion::Extensions::Synapse::Helpers::Challenge::VALID_VERDICTS.include?(vote.verdict)
+            entry.merge(proposal_id: proposal.id, challenge_id: vote&.id, challenge_outcome: grade, challenge_verdict: verdict).compact
           end
         end
       end

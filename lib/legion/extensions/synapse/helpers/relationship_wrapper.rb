@@ -52,6 +52,22 @@ module Legion
                                                .where(Sequel.|({ relationship_type: REVIEW_TYPE }, { name: REVIEW_NAME })).any?
             end
 
+            # Tasker uses the same activation boundary before dispatching a
+            # delayed review. Older relationships had no options at all.
+            def review_cutoff(options:, **)
+              return 0 if options.nil?
+              return unless options.is_a?(String)
+
+              fields = Legion::JSON.load(options)
+              return unless fields.is_a?(Hash) && fields.keys == [:after_task_id]
+
+              id = fields[:after_task_id]
+              id if id.is_a?(Integer) && !id.negative?
+            rescue Legion::JSON::ParseError => e
+              handle_exception(e, level: :warn, operation: :validate_review_cutoff)
+              nil
+            end
+
             def active_functions(**)
               functions = Sequel[:functions]
               runners = Sequel[:runners]
@@ -109,13 +125,15 @@ module Legion
               return { success: false, reason: :unavailable } unless source && target && target[:remote_invocable]
 
               review = review_destination?(row: row, target: target)
-              return { success: false, reason: :invalid_review } if review && !review_edge?(row: row, source: source, target: target)
+              cutoff = review_cutoff(options: row[:options]) if review
+              return { success: false, reason: :invalid_review } if review && (!cutoff || !review_edge?(row: row, source: source, target: target))
 
               routes = Legion::Data::Model::Synapse::Synapse.where(relationship_id: row.id).limit(2).all
-              route = routes.first
-              return { success: false, reason: :conflicting_route } if route && (routes.size > 1 || !matching_route?(route: route, row: row, review: review))
+              return { success: false, reason: :conflicting_route } unless compatible_routes?(routes: routes, row: row, review: review)
 
-              { success: true, enrolled: !route.nil?, synapse_id: route&.id, source_function_id: source[:id], target_function_id: target[:id] }
+              result = { success: true, enrolled: routes.one?, synapse_id: routes.first&.id, source_function_id: source[:id], target_function_id: target[:id] }
+              result[:after_task_id] = cutoff if review && row[:options]
+              result
             end
 
             def registered_functions(row:)
@@ -132,7 +150,7 @@ module Legion
             def review_edge?(row:, source:, target:)
               return false unless row[:name] == REVIEW_NAME && row[:relationship_type] == REVIEW_TYPE
               return false if row[:active] && row[:status] != 'active'
-              return false if row[:chain_id] || row[:options] || row[:debug]
+              return false if row[:chain_id] || row[:debug]
               return false unless source[:remote_invocable] == false
               return false unless source.values_at(:extension, :namespace, :name) == ['agentic_executive', REVIEW_SOURCE, 'advance']
               return false unless target.values_at(:extension, :namespace, :name) == ['synapse', REVIEW_TARGET, REVIEW_FUNCTION]
@@ -141,7 +159,11 @@ module Legion
               ready_condition?(value: row[:conditions])
             end
 
-            def matching_route?(route:, row:, review:)
+            def compatible_routes?(routes:, row:, review:)
+              return true if routes.empty?
+              return false unless routes.one?
+
+              route = routes.first
               return false unless route.source_function_id == row[:trigger_id] && route.target_function_id == row[:action_id]
               return false unless route.origin == 'explicit' && route.status == 'active'
 

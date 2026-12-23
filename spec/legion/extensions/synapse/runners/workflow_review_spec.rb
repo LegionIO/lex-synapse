@@ -73,6 +73,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
       String :name
       String :status, default: 'active'
       String :relationship_type, default: 'chain'
+      String :options
       String :conditions
       String :transformation
       String :engine
@@ -139,6 +140,38 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
     Legion::Extensions::Synapse::Client.new.workflow_reviews(tenant_id: tenant_id, since: Time.now - 3600, limit: 10)
   end
 
+  it 'distinguishes a completed idle review from no review without exposing another tenant or the saved task contents' do
+    expect(client.workflow_reviews(tenant_id: tenant, include_reviews: true)).to include(reviews: [])
+    result = assess
+    expect(result).to include(measured: false)
+    commit_review(job: review, result: result)
+    expect(history).not_to have_key(:reviews)
+    expect(client.workflow_reviews(tenant_id: tenant, include_reviews: 'false')).not_to have_key(:reviews)
+    expect(client.workflow_reviews(tenant_id: 'another', include_reviews: true)).to include(reviews: [])
+    first = { task_id: review[:task].id, measured: false, check_count: 0, recovery_count: 0 }
+    expect(client.workflow_reviews(tenant_id: tenant, include_reviews: true)[:reviews]).to eq([first])
+
+    2.times { failure }
+    follow_up = delivery(route: review_route, status: 'task.queued')
+    commit_review(job: follow_up, result: assess(job: follow_up))
+    expect(client.run_challenge_cycle[:challenged]).to eq(1)
+    second = { task_id: follow_up[:task].id, measured: true, check_count: 1, recovery_count: 0 }
+    summary = client.workflow_reviews(tenant_id: tenant, include_reviews: true)
+    expect(summary[:reviews]).to eq([second, first])
+    expect(summary[:checks].first).to include(challenge_verdict: 'support')
+    expect(history[:checks].first).not_to have_key(:challenge_verdict)
+    expect(client.workflow_reviews(tenant_id: tenant, include_reviews: true, limit: 1)[:reviews]).to eq([second])
+    Legion::Settings.with_overlay(extensions: { synapse: { workflow_review: { max_checks: 1 } } }) do
+      expect(client.workflow_reviews(tenant_id: tenant, include_reviews: true, limit: 9)[:reviews]).to eq([second])
+    end
+    expect(client.workflow_reviews(tenant_id: tenant, include_reviews: true, since: Time.now + 60)[:reviews]).to be_empty
+    expect(Legion::JSON.dump(summary)).not_to include('unused task input')
+    follow_up[:task].update(results: Legion::JSON.dump(result))
+    expect(client.workflow_reviews(tenant_id: tenant, include_reviews: true)[:reviews]).to eq([first])
+    review[:parent].update(results: nil)
+    expect(client.workflow_reviews(tenant_id: tenant, include_reviews: true)[:reviews]).to be_empty
+  end
+
   it 'requires the registered, correlated ready delivery before reviewing anything' do
     2.times { failure }
     expect(assess(status: 'drafted')).to include(success: false, status: 'task.skipped')
@@ -148,6 +181,18 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
     expect(assess).to include(success: false, status: 'task.skipped')
     expect(proposals.count).to eq(0)
     expect(verdicts.count).to eq(0)
+  end
+
+  it 'retains the execution-time evidence when a review waits in the queue' do
+    pending = review
+    2.times { failure }
+    result = assess(job: pending)
+    expect(result[:checks].size).to eq(1)
+    commit_review(job: pending, result: result)
+    delivery(route: workflow, status: 'task.completed')
+    recorded = client.workflow_reviews(tenant_id: tenant, include_reviews: true)
+    expect(recorded[:checks]).to be_empty
+    expect(recorded[:reviews]).to eq([{ task_id: pending[:task].id, measured: true, check_count: 1, recovery_count: 0 }])
   end
 
   it 'requires the original review contract for both scheduled and manual enrollment' do
@@ -173,6 +218,56 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
     expect(Legion::Extensions::Synapse::Helpers::WorkflowReview.new.ready?(
              synapse: review_route, payload: { status: 'ready' }, review_task: input, evaluation_key: review[:signal].evaluation_key
            )).to be(false)
+  end
+
+  it 'admits only newer parents after re-enabling while retaining the completed review and grade' do
+    2.times { failure }
+    commit_review(job: review, result: assess)
+    client.run_challenge_cycle
+    delivery(route: workflow, status: 'task.completed')
+    client.run_challenge_cycle
+    recovered = delivery(route: review_route, status: 'task.queued')
+    commit_review(job: recovered, result: assess(job: recovered))
+    recorded = history
+    expect(recorded[:recoveries]).to contain_exactly(include(challenge_outcome: 'incorrect'))
+
+    edge = Legion::Data::Model::Relationship[review_route.relationship_id]
+    expect(client.relationship_status(relationship_id: edge.id)[:after_task_id]).to be_nil
+    pending = delivery(route: review_route, status: 'task.queued')
+    edge.update(active: false, status: 'inactive')
+    older = tasks.create(function_id: edge.trigger_id, tenant_id: tenant, status: 'task.completed', results: pending[:parent].results)
+    edge.update(active: true, status: 'active', options: Legion::JSON.dump({ after_task_id: older.id }))
+    fresh = Legion::Extensions::Synapse::Client.new
+    expect(fresh.relationship_status(relationship_id: edge.id)).to include(success: true, after_task_id: older.id)
+    expect(fresh.enroll_relationship(relationship_id: edge.id)).to include(created: false, after_task_id: older.id)
+    expect(assess(job: pending)).to include(success: false, status: 'task.skipped')
+    key = "task:#{older.id}:relationship:#{edge.id}:child:0"
+    decision = Legion::Extensions::Synapse::Integration.evaluate_relationship(
+      relationship_id: edge.id, payload: { status: 'ready' }, review_task: { parent_id: older.id, tenant_id: tenant }, evaluation_key: key
+    )
+    expect(decision).to include(wrapped: true, allowed: false, reason: :unverified_review)
+    expect(signals.where(evaluation_key: key).count).to be_zero
+    expect(history).to eq(recorded)
+    verified = fresh.workflow_reviews(tenant_id: tenant, include_reviews: true)
+    expect(verified[:recoveries]).to contain_exactly(include(challenge_outcome: 'incorrect', challenge_verdict: 'support'))
+    expect(verified[:reviews].first).to include(task_id: recovered[:task].id, recovery_count: 1, check_count: 0)
+    current = delivery(route: review_route, status: 'task.queued')
+    expect(assess(job: current)).to include(success: true, measured: true)
+  end
+
+  it 'validates only a reserved review cutoff and leaves unrelated workflow options alone' do
+    edge = Legion::Data::Model::Relationship[review_route.relationship_id]
+    other = Legion::Data::Model::Relationship[workflow.relationship_id]
+    other.update(options: Legion::JSON.dump({ after_task_id: 'business data' }))
+    expect(client.enroll_relationship(relationship_id: other.id)).to include(success: true, created: false)
+    edge.update(options: Legion::JSON.dump({ after_task_id: 0 }))
+    expect(client.relationship_status(relationship_id: edge.id)).to include(success: true, after_task_id: 0)
+    malformed = [nil, '0', -1, 2.4, true].map { |value| Legion::JSON.dump({ after_task_id: value }) }
+    malformed.push('{', '[]', '{}', '{"after_task_id":1,"extra":1}')
+    malformed.each do |raw|
+      edge.update(options: raw)
+      expect(client.relationship_status(relationship_id: edge.id)).to include(success: false, reason: :invalid_review)
+    end
   end
 
   it 'honors a disabled review cycle and the configured proactive proposal limit' do

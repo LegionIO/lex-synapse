@@ -5,6 +5,7 @@
 - Inspect one installed relationship with `Client#relationship_status` and opt it in with `Client#enroll_relationship`. Both verify the active catalog and existing route. Repeated enrollment preserves confidence, history and operator decisions.
 - Accept a verified Executive ready task through Tasker at `GaiaReport#review_workflow`. This job stays out of MCP. The result cites repeated delivery failures and the first confirmed recovery on each affected route.
 - Read completed, validated reports with `Client#workflow_reviews`. The Challenge timer saves one review-only prediction per failure streak and grades it once from the next independent delivery. These predictions cannot modify a route.
+- Request `include_reviews: true` to distinguish an idle completed review from a missing job. Return bounded task IDs, counts and the recorded challenge verdict for findings.
 - Configure review sampling, recency, failure thresholds, finding limits and citation limits under `extensions.synapse.workflow_review`. Enabling the feature still requires explicit installation of the review relationship.
 
 ### Fixed
@@ -12,6 +13,8 @@
 - Exclude stale route versions, cancelled deliveries and review tasks from technical evidence. Recheck the committed parent receipt before dispatch, measurement and reuse.
 - Decline enrolled evaluations when Tasker reports a parent tenant mismatch. This prevents both stray signals and reuse of an existing decision for the wrong tenant.
 - Honor a disabled Synapse extension on already loaded clients before admitting, measuring, reading or grading workflow reviews.
+- Keep delayed checks from an earlier activation or disabled period from starting a review after re-enabling. Preserve previously completed reviews and grades across restarts.
+- Retain the last observed signal ID when deliveries arrive while a review waits in the queue. A later success closes the current check without removing the verified earlier run from history.
 - Require `legion-data` 1.6.25 or newer for the relationship engine column added by migration 071.
 
 ## [0.4.42] - 2026-12-23

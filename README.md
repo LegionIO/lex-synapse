@@ -340,6 +340,7 @@ goal task. Inspect and preview the dedicated review relationship before enabling
 legionio workflow gaia-review --status
 legionio workflow gaia-review --dry-run
 legionio workflow gaia-review --enable
+legionio workflow gaia-review --history --json
 ```
 
 Tick already runs the local Executive goal. When it reaches `ready`, Tasker
@@ -353,6 +354,9 @@ It uses the exact task tenant. An omitted tenant selects only unscoped tasks.
 report = client.workflow_reviews(since: Time.now - 3600, limit: 5)
 report[:checks]     # recurring failures with the route and failing task IDs
 report[:recoveries] # first successful task after a qualifying failure streak
+
+history = client.workflow_reviews(include_reviews: true, limit: 5)
+history[:reviews]   # newest verified task IDs, measurement flags and counts
 ```
 
 The reader verifies the latest completed report against its source deliveries.
@@ -360,6 +364,14 @@ A fresh success invalidates an earlier failure check immediately. The next
 completed review can report the recovery. A review with no qualifying delivery
 evidence reports `measured: false`. These findings describe technical outcomes
 and contribute no personal preference scores.
+
+With `include_reviews: true`, verified jobs appear in `reviews` with
+`task_id`, `measured`, `check_count` and `recovery_count`. The reader inspects
+at most the smaller of `limit` and `workflow_review.max_checks` completed jobs.
+An idle job has a task ID and zero counts. No verified run leaves `reviews`
+empty. The optional `challenge_verdict` on a finding records the reviewer's
+vote separately from its later outcome. The host's `--history` command shows
+these counts and verdicts for its configured tenant. Omit `--json` for a table.
 
 The normal Challenge timer records one `workflow_review` prediction per
 uninterrupted failure streak. It uses the next independent completed delivery
@@ -375,6 +387,13 @@ Use `legionio workflow gaia-review --disable` to stop new reviews and retain
 the relationship and its history. Already loaded clients also suspend review
 admission, reads and grading when either `extensions.synapse.enabled` or
 `extensions.synapse.workflow_review.enabled` is false.
+
+The host records `after_task_id` on the dedicated relationship when it starts
+or re-enables the workflow. Only newer Executive parents can start a review.
+A delayed check or queued job from the previous interval cannot start one.
+Completed reviews and grades remain available after re-enabling. Status and
+preview leave the cutoff alone. Older relationships without options keep their
+original behavior until re-enabled. Other workflows keep their own options.
 
 ## Data Model
 

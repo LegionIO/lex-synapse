@@ -68,8 +68,10 @@ module Legion
           Legion::Extensions::Synapse::Helpers::RelationshipWrapper.enroll(relationship_id: relationship_id)
         end
 
-        def workflow_reviews(tenant_id: nil, limit: nil, since: nil, **)
-          Legion::Extensions::Synapse::Helpers::WorkflowReview.new.history(tenant_id: tenant_id, limit: limit, since: since)
+        def workflow_reviews(tenant_id: nil, limit: nil, since: nil, include_reviews: false, **)
+          Legion::Extensions::Synapse::Helpers::WorkflowReview.new.history(
+            tenant_id: tenant_id, limit: limit, since: since, include_reviews: include_reviews
+          )
         end
 
         def create(source_function_id:, target_function_id:, attention: nil, transform: nil,
