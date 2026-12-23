@@ -25,7 +25,8 @@ module Legion
                                   status: { type: :string }, origin: { type: :string }, version: { type: :integer },
                                   signals_24h: { type: :integer }, success_rate: { type: :number, required: false },
                                   completed_outcomes_24h: { type: :integer }, successful_outcomes_24h: { type: :integer },
-                                  failed_outcomes_24h: { type: :integer }, unresolved_signals_24h: { type: :integer },
+                                  failed_outcomes_24h: { type: :integer }, neutral_outcomes_24h: { type: :integer },
+                                  unresolved_signals_24h: { type: :integer },
                                   evaluation_successes_24h: { type: :integer }, total_signals: { type: :integer },
                                   last_mutation: { type: :object, required: false }, error: { type: :string, required: false } }
           end
@@ -43,10 +44,13 @@ module Legion
             window_start = Time.now - 86_400
             recent_signals = signals.where { created_at >= window_start }
 
-            total_recent = recent_signals.count
-            successful = recent_signals.where(downstream_outcome: 'success').count
-            failed = recent_signals.where(downstream_outcome: 'failed').count
+            counts = recent_signals.group_and_count(:downstream_outcome).to_hash(:downstream_outcome, :count)
+            total_recent = counts.values.sum
+            successful = counts.fetch('success', 0)
+            failed = counts.fetch('failed', 0)
+            neutral = Legion::Data::Model::Synapse::SynapseSignal::NEUTRAL_OUTCOMES.sum { |kind| counts.fetch(kind, 0) }
             completed = successful + failed
+            unresolved = total_recent - completed - neutral
             success_rate = completed.positive? ? (successful.to_f / completed).round(4) : nil
 
             last_mutation = Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).order(Sequel.desc(:id)).first
@@ -63,7 +67,8 @@ module Legion
               completed_outcomes_24h:   completed,
               successful_outcomes_24h:  successful,
               failed_outcomes_24h:      failed,
-              unresolved_signals_24h:   total_recent - completed,
+              neutral_outcomes_24h:     neutral,
+              unresolved_signals_24h:   unresolved,
               evaluation_successes_24h: recent_signals.where(transform_success: true).count,
               total_signals:            signals.count,
               last_mutation:            if last_mutation
@@ -77,7 +82,7 @@ module Legion
             }
             elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
             log.info("report synapse_id=#{synapse.id} signals_24h=#{total_recent} completed=#{completed} failed=#{failed} " \
-                     "unresolved=#{total_recent - completed} duration_ms=#{elapsed}")
+                     "neutral=#{neutral} unresolved=#{unresolved} duration_ms=#{elapsed}")
             summary
           end
         end

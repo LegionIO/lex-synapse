@@ -39,6 +39,51 @@ RSpec.describe Legion::Extensions::Synapse::Integration, 'Tasker result replay' 
     expect(signals.first).to have_attributes(success_credit_pending: false, downstream_outcome: 'failed')
   end
 
+  %w[skipped cancelled expired blocked].each do |reason|
+    it "settles a #{reason} task without learning from it, including older host failure events" do
+      decision = evaluate(key: key, value: 1)
+      described_class.attach_task(signal_id: decision.fetch(:signal_id), **destination)
+      status = "task.#{reason}"
+      2.times { Legion::Events.emit('task.failed', **destination, status: status) }
+      expect(signals.first.downstream_outcome).to eq(reason)
+      expect(synapse.refresh.confidence).to eq(0.7)
+      expect(synapse.consecutive_successes).to eq(0)
+      2.times { Legion::Events.emit('task.completed', **destination, status: 'task.completed') }
+      Legion::Events.emit('task.failed', **destination, status: status)
+      expect(signals.first.downstream_outcome).to eq('success')
+      expect(synapse.refresh.confidence).to be_within(1e-8).of(0.72)
+      expect(synapse.consecutive_successes).to eq(1)
+    end
+  end
+
+  %w[skipped cancelled].each do |reason|
+    it "records the dedicated task.#{reason} event without resetting a success streak" do
+      synapse.update(consecutive_successes: 7)
+      decision = evaluate(key: key, value: 1)
+      described_class.attach_task(signal_id: decision.fetch(:signal_id), **destination)
+      status = "task.#{reason}"
+      2.times { Legion::Events.emit(status, **destination, status: status) }
+      expect(signals.first.downstream_outcome).to eq(reason)
+      expect(synapse.refresh).to have_attributes(confidence: 0.7, consecutive_successes: 7)
+      2.times { Legion::Events.emit('task.failed', **destination, status: 'task.exception') }
+      expect(signals.first.downstream_outcome).to eq('failed')
+      expect(synapse.refresh.confidence).to be_within(1e-8).of(0.65)
+    end
+  end
+
+  it 'does not grade a retry, an unknown status, a contradictory receipt or an intermediate runner' do
+    decision = evaluate(key: key, value: 1)
+    described_class.attach_task(signal_id: decision.fetch(:signal_id), **destination)
+    %w[task.retry_pending task.queued task.unrecognized task.completed].each do |status|
+      Legion::Events.emit('task.failed', **destination, status: status)
+    end
+    Legion::Events.emit('task.skipped', **destination, function: 'condition', status: 'task.skipped')
+    Legion::Events.emit('task.completed', **destination, status: 'task.failed')
+    expect(signals.first.downstream_outcome).to be_nil
+    expect(synapse.refresh.confidence).to eq(0.7)
+    expect(client.report(synapse_id: synapse.id)).to include(unresolved_signals_24h: 1, neutral_outcomes_24h: 0)
+  end
+
   it 'keeps each denied result position separate and replays the original rejection after a rule edit' do
     synapse.update(attention: Legion::JSON.dump({ all: [{ fact: 'results.value', operator: 'equal', value: 'keep' }] }))
     denied = evaluate(key: key, value: 'drop')

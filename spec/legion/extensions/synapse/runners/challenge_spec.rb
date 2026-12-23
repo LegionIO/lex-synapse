@@ -186,6 +186,8 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
       model.create(synapse_id: synapse.id, passed_attention: false, transform_success: false, created_at: Time.now)
       model.create(synapse_id: synapse.id, passed_attention: true, transform_success: true, created_at: Time.now)
       pending = model.create(synapse_id: synapse.id, task_id: 12, passed_attention: true, transform_success: true, created_at: Time.now)
+      model.create(synapse_id: synapse.id, task_id: 14, passed_attention: true, transform_success: true,
+                   downstream_outcome: 'skipped', created_at: Time.now)
       model.create(synapse_id: synapse.id, task_id: 13, passed_attention: true, transform_success: true,
                    downstream_outcome: 'failed', created_at: Time.now)
       expect(runner.resolve_challenge_outcomes(proposal_id: proposal.id)).to include(error: 'insufficient signals')

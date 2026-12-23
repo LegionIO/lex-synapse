@@ -51,7 +51,7 @@ RSpec.describe Legion::Extensions::Synapse::Integration, 'distributed task outco
     unconfirmed = [
       pending_task(status: 'task.failed', function_id: 6), pending_task(status: 'task.completed', relationship_id: 77),
       pending_task(status: 'task.completed', runner: 'Another::Worker'), pending_task(status: 'task.completed', method: 'other'),
-      pending_task(status: 'task.delayed'), pending_task(status: 'task.cancelled'), pending_task(status: 'transformer.failed')
+      pending_task(status: 'task.delayed'), pending_task(status: 'task.retry_pending'), pending_task(status: 'transformer.failed')
     ]
     expect(described_class.recover_outcomes(limit: 1)).to eq(recorded: 1)
     expect(completed.refresh.downstream_outcome).to eq('success')
@@ -64,6 +64,32 @@ RSpec.describe Legion::Extensions::Synapse::Integration, 'distributed task outco
                                           outcome: :success)).to eq(recorded: 0)
     expect(synapse.refresh.confidence).to be_within(1e-8).of(0.67)
     expect(unconfirmed.map { |signal| signal.refresh.downstream_outcome }).to all(be_nil)
+  end
+
+  it 'closes neutral tasks once and leaves the recovery budget available for real results' do
+    neutral = %w[skipped cancelled expired blocked].map { |name| pending_task(status: "task.#{name}") }
+    expect(described_class.recover_outcomes(limit: 4)).to eq(recorded: 4)
+    expect(neutral.map { |signal| signal.refresh.downstream_outcome }).to eq(%w[skipped cancelled expired blocked])
+    expect(described_class.recover_outcomes(limit: 4)).to eq(recorded: 0)
+    expect(synapse.refresh.confidence).to eq(0.7)
+    expect(client.report(synapse_id: synapse.id)).to include(
+      completed_outcomes_24h: 0, neutral_outcomes_24h: 4, unresolved_signals_24h: 0, success_rate: nil
+    )
+    expect(client.gaia_reflection[:workflow_outcomes_1h]).to include(
+      include(synapse_id: synapse.id, outcomes: { skipped: 1, cancelled: 1, expired: 1, blocked: 1 })
+    )
+
+    confirmed = pending_task(status: 'task.completed')
+    expect(described_class.recover_outcomes(limit: 1)).to eq(recorded: 1)
+    expect(confirmed.refresh.downstream_outcome).to eq('success')
+    Legion::Data::Model::Task[neutral.first.task_id].update(status: 'task.completed')
+    Legion::Data::Model::Task[neutral.last.task_id].update(status: 'task.failed')
+    expect(described_class.recover_outcomes(limit: 2)).to eq(recorded: 2)
+    expect(described_class.recover_outcomes(limit: 2)).to eq(recorded: 0)
+    expect(synapse.refresh.confidence).to be_within(1e-8).of(0.69)
+    expect(client.report(synapse_id: synapse.id)).to include(
+      completed_outcomes_24h: 3, neutral_outcomes_24h: 2, unresolved_signals_24h: 0, success_rate: 0.6667
+    )
   end
 
   it 'runs only in live maintenance and honors the independent recovery budget' do

@@ -14,6 +14,7 @@
 ### Fixed
 - Read Tasker trigger and action IDs, conditions on `results`, the original `function_args`, the selected engine and the registered function signature. Preserve pass-through business arguments.
 - Award confidence for a keyed Tasker decision only when its destination completes. A retry cannot duplicate the signal, outcome or reward. Unkeyed callers keep the existing scoring contract.
+- Record skipped, cancelled, expired and blocked tasks separately across live events and restart recovery. They leave confidence, streaks and review grades unchanged. A later confirmed result for the same destination can still count once.
 - Grade reviewers once against fresh outcomes after their change. Exclude pending deliveries and clean filter rejections from failure evidence.
 - Bound proactive proposals across the run. Keep diagnostic suggestions out of automatic application and leave previously applied proposals closed.
 - Preserve operator decisions made while a model review is in progress. Recover interrupted attempts after `challenge.review_timeout_seconds` and ignore replies belonging to superseded attempts.

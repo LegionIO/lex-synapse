@@ -92,9 +92,9 @@ module Legion
           def record_failure(synapse:, task_id:, signal_id:)
             synapse.db.transaction do
               if signal_id
-                changed = Legion::Data::Model::Synapse::SynapseSignal
-                          .where(id: signal_id, synapse_id: synapse.id, task_id: task_id, downstream_outcome: nil)
-                          .update(downstream_outcome: 'failed', success_credit_pending: false)
+                changed = Legion::Data::Model::Synapse::SynapseSignal.unscored
+                                                                     .where(id: signal_id, synapse_id: synapse.id, task_id: task_id)
+                                                                     .update(downstream_outcome: 'failed', success_credit_pending: false)
                 next if changed.zero?
               else
                 Legion::Data::Model::Synapse::SynapseSignal.create(
@@ -109,7 +109,7 @@ module Legion
             return 0 unless limit.positive?
 
             recent = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id)
-                                                                .exclude(downstream_outcome: nil)
+                                                                .where(downstream_outcome: Legion::Extensions::Synapse::Helpers::Confidence::VALID_OUTCOMES)
                                                                 .order(Sequel.desc(:id))
                                                                 .limit(limit)
                                                                 .all

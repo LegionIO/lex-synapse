@@ -162,6 +162,21 @@ RSpec.describe Legion::Extensions::Synapse::Integration do
     expect(synapse.consecutive_successes).to eq(1)
   end
 
+  it 'preserves the original unkeyed confidence eligibility across a neutral result and later completion' do
+    [0.25, 0.7].each_with_index do |score, task_id|
+      synapse.update(confidence: score, consecutive_successes: 0)
+      evaluation = client.evaluate(synapse_id: synapse.id)
+      target = { task_id: task_id, runner_class: 'Example::Target', function: 'consume' }
+      described_class.attach_task(signal_id: evaluation.fetch(:signal_id), **target)
+      before = synapse.refresh.confidence
+      Legion::Events.emit('task.skipped', **target)
+      expect(synapse.refresh.confidence).to eq(before)
+      2.times { Legion::Events.emit('task.completed', **target) }
+      expect(synapse.refresh.confidence).to be_within(1e-8).of(score + 0.02)
+      expect(synapse.consecutive_successes).to eq(1)
+    end
+  end
+
   it 'credits observed work using current confidence and streak when its result arrives' do
     synapse.update(confidence: 0.25)
     evaluation = client.evaluate(synapse_id: synapse.id)

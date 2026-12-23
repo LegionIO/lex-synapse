@@ -223,11 +223,13 @@ A successful keyed decision earns confidence
 once the destination completes. Standalone evaluations and untracked polls keep
 their existing behavior.
 
-The LegionIO host's `task.failed` and `task.completed` events update the correlated
-signal by task ID and target runner/function. Intermediate stage events and repeated
-completion events do not count as additional outcomes. This integration uses the host
-event bus for outcomes and synchronous evaluation at dispatch; it does not depend on
-an AMQP producer publishing `synapse.evaluate` or `task.failed`.
+The LegionIO host's `task.completed`, `task.failed`, `task.skipped` and `task.cancelled`
+events update the correlated signal by task ID and target runner/function. Older
+hosts may send a skip or cancellation as the status inside a `task.failed` event.
+Synapse records skips, cancellations, expirations and blocks as neutral. They leave
+confidence, success and failure streaks, and proposal grades unchanged. A later
+confirmed result for the same destination can replace a neutral outcome once.
+Intermediate events and retries provide no delivery evidence.
 
 If another worker completed the task or the process missed that event, Crystallize
 also checks persisted terminal tasks. The relationship, function ID, runner name
@@ -386,7 +388,7 @@ LLM tool discovery.
 
 ### Outcome reporting
 
-`report(synapse_id:)` measures the last 24 hours by signal creation time. `success_rate` is successful downstream outcomes divided by completed outcomes (`success` plus `failed`), and is `nil` when none are complete. `completed_outcomes_24h`, `successful_outcomes_24h`, and `failed_outcomes_24h` expose that denominator. `unresolved_signals_24h` includes pending tasks and evaluations that never dispatch; these do not count as completed failures. `evaluation_successes_24h` counts successful evaluation/pass-through records and is not proof of downstream completion or transformation execution.
+`report(synapse_id:)` measures the last 24 hours by signal creation time. `success_rate` is successful downstream outcomes divided by completed outcomes (`success` plus `failed`), and is `nil` when none are complete. `completed_outcomes_24h`, `successful_outcomes_24h`, and `failed_outcomes_24h` expose that denominator. `neutral_outcomes_24h` counts terminal skips, cancellations, expirations and blocks separately. `unresolved_signals_24h` includes pending tasks and evaluations without a dispatch record. `evaluation_successes_24h` counts successful evaluation or pass-through records regardless of downstream completion.
 
 `Integration.attach_task` associates an evaluation signal with its downstream task and target runner/function. `Integration.record_outcome` and the installed host task event listeners finalize that same signal once; duplicate or conflicting completion notifications do not create another attempt. Live task-chain attachment requires the dispatcher caller in [lex-tasker PR #10](https://github.com/LegionIO/lex-tasker/pull/10), tracked in [#18](https://github.com/LegionIO/lex-synapse/issues/18). Attachment is idempotent for the same task and target; missing signals and attempts to reassign a signal raise before publication so the dispatcher can retry safely. Synapse alone cannot intercept tasker publication.
 

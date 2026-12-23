@@ -72,18 +72,25 @@ module Legion
             { success: true, signal_id: signal_id, task_id: task_id }
           end
 
-          def record_outcome(task_id:, outcome:, runner_class:, function:, **)
+          def record_outcome(task_id:, outcome:, runner_class:, function:, status: nil, **)
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
-            raise ArgumentError, 'invalid task outcome' unless %i[success failed].include?(outcome)
-
-            log.debug { "record_outcome task_id=#{task_id} outcome=#{outcome} runner=#{runner_class} function=#{function}" }
-            return { recorded: 0 } unless task_id
-
             # The optional host can emit events before connecting Data or after shutdown.
-            return { recorded: 0 } unless data_connected?
+            return { recorded: 0 } unless task_id && data_connected?
 
-            model = Legion::Data::Model::Synapse::SynapseSignal
-            matches = model.where(task_id: task_id, downstream_outcome: nil, target_runner_class: runner_class.to_s, target_function: function.to_s)
+            neutral = Legion::Data::Model::Synapse::SynapseSignal::NEUTRAL_OUTCOMES
+            raise ArgumentError, 'invalid task outcome' unless %i[success failed].include?(outcome) || (outcome.is_a?(Symbol) && neutral.include?(outcome.to_s))
+
+            # Older hosts use task.failed for every non-completed status.
+            # A nonterminal status or a conflicting receipt proves nothing.
+            unless status.nil?
+              actual = task_outcome(status: status)
+              return { recorded: 0 } unless actual == outcome || (outcome == :failed && neutral.include?(actual.to_s))
+
+              outcome = actual
+            end
+            log.debug { "record_outcome task_id=#{task_id} outcome=#{outcome} runner=#{runner_class} function=#{function}" }
+            target = { task_id: task_id, target_runner_class: runner_class.to_s, target_function: function.to_s }
+            matches = Legion::Data::Model::Synapse::SynapseSignal.unscored.where(target).select(:id, :synapse_id, :task_id, :success_credit_pending)
             recorded = matches.all.sum { |signal| apply_outcome(signal: signal, outcome: outcome) }
             elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
             if recorded.positive?
@@ -100,6 +107,9 @@ module Legion
             return { recorded: 0 } unless data_connected? && limit.positive?
 
             statuses = Legion::Transport::Task::Protocol::STATUSES
+            neutral = Legion::Data::Model::Synapse::SynapseSignal::NEUTRAL_OUTCOMES
+            scored = statuses.values_at(:completed, :failed, :exception)
+            terminal = scored + statuses.values_at(*neutral.map(&:to_sym)).compact
             tasks = Sequel[:tasks]
             signals = Sequel[:synapse_signals]
             routes = Sequel[:synapses]
@@ -108,14 +118,14 @@ module Legion
                       .join(:synapses, id: signals[:synapse_id])
                       .join(:functions, id: tasks[:function_id])
                       .join(:runners, id: Sequel[:functions][:runner_id])
-                      .where(signals[:downstream_outcome] => nil, tasks[:status] => statuses.values_at(:completed, :failed, :exception),
-                             routes[:relationship_id] => tasks[:relationship_id], routes[:target_function_id] => tasks[:function_id],
+                      .where(Sequel.|({ signals[:downstream_outcome] => nil, tasks[:status] => terminal },
+                                      { signals[:downstream_outcome] => neutral, tasks[:status] => scored }))
+                      .where(routes[:relationship_id] => tasks[:relationship_id], routes[:target_function_id] => tasks[:function_id],
                              signals[:target_runner_class] => Sequel[:runners][:namespace], signals[:target_function] => Sequel[:functions][:name])
                       .select(signals[:id], signals[:synapse_id], signals[:task_id], signals[:success_credit_pending], tasks[:status].as(:target_status))
                       .order(signals[:id]).limit(limit).all
             recorded = pending.sum do |signal|
-              outcome = signal[:target_status] == statuses[:completed] ? :success : :failed
-              apply_outcome(signal: signal, outcome: outcome)
+              apply_outcome(signal: signal, outcome: task_outcome(status: signal[:target_status]))
             end
             log.info("recover_outcomes recorded=#{recorded} matched=#{pending.size}") if recorded.positive?
             { recorded: recorded }
@@ -128,13 +138,32 @@ module Legion
               @event_bus = events
               events.on('task.failed') { |event| record_outcome(**event, outcome: :failed) }
               events.on('task.completed') { |event| record_outcome(**event, outcome: :success) }
+              events.on('task.skipped') { |event| record_outcome(**event, outcome: :skipped) }
+              events.on('task.cancelled') { |event| record_outcome(**event, outcome: :cancelled) }
             end
           end
 
           private
 
+          def task_outcome(status:)
+            kind = Legion::Transport::Task::Protocol::STATUSES.key(status)
+            return :success if kind == :completed
+            return :failed if %i[failed exception].include?(kind)
+
+            kind if Legion::Data::Model::Synapse::SynapseSignal::NEUTRAL_OUTCOMES.include?(kind.to_s)
+          end
+
           def apply_outcome(signal:, outcome:)
             return record_success(signal: signal) if outcome == :success
+
+            if Legion::Data::Model::Synapse::SynapseSignal::NEUTRAL_OUTCOMES.include?(outcome.to_s)
+              # Preserve eligibility for a later receipt, including legacy
+              # observation mode, without crediting or penalizing this task.
+              return Legion::Data::Model::Synapse::SynapseSignal.where(id: signal.id, downstream_outcome: nil)
+                                                                .update(downstream_outcome: outcome.to_s)
+            end
+
+            return 0 unless outcome == :failed
 
             result = Legion::Extensions::Synapse::Client.new.handle_pain(
               synapse_id: signal.synapse_id, task_id: signal.task_id, signal_id: signal.id
@@ -146,7 +175,7 @@ module Legion
             # Only the outcome claim and its confidence credit are atomic; pain/revert
             # never run within an outer outcome transaction.
             signal.db.transaction do
-              changed = Legion::Data::Model::Synapse::SynapseSignal.where(id: signal.id, downstream_outcome: nil).update(
+              changed = Legion::Data::Model::Synapse::SynapseSignal.unscored.where(id: signal.id).update(
                 downstream_outcome: 'success', success_credit_pending: false
               )
               if changed.positive? && signal.success_credit_pending
