@@ -2,6 +2,7 @@
 
 require 'spec_helper'
 require 'legion/extensions/synapse/integration'
+require 'legion/extensions/synapse/helpers/relationship_wrapper'
 
 RSpec.describe Legion::Extensions::Synapse::Integration do
   let(:client) { Legion::Extensions::Synapse::Client.new }
@@ -17,6 +18,26 @@ RSpec.describe Legion::Extensions::Synapse::Integration do
 
   it 'leaves unwrapped relationships to tasker' do
     expect(described_class.evaluate_relationship(relationship_id: 999, payload: {})).to eq(wrapped: false)
+  end
+
+  it 'never evaluates an unrelated observing route when the relationship ID is missing' do
+    client.create(source_function_id: 1, target_function_id: 2, origin: 'emergent')
+    expect(described_class.evaluate_relationship(relationship_id: nil, payload: {})).to eq(wrapped: false)
+    expect(Legion::Data::Model::Synapse::SynapseSignal.count).to be_zero
+  end
+
+  it 'evaluates real Tasker results and original arguments through the conditioner and transformer' do
+    conditions = { all: [{ fact: 'results.label', operator: 'equal', value: 'warehouse' },
+                         { fact: 'function_args.scheduled', operator: 'equal', value: true }] }
+    Legion::Extensions::Synapse::Helpers::RelationshipWrapper.wrap(
+      relationship: { id: 12, trigger_id: 13, action_id: 14, conditions: Legion::JSON.dump(conditions),
+                      transformation: '$.results.record', engine: 'jsonpath' }
+    )
+    payload = { label: 'warehouse', record: { id: 9 } }.freeze
+    result = described_class.evaluate_relationship(relationship_id: 12, payload: payload, original_args: { scheduled: true })
+    expect(result).to include(wrapped: true, allowed: true, transformed: true, result: { id: 9 })
+    denied = described_class.evaluate_relationship(relationship_id: 12, payload: payload, original_args: { scheduled: false })
+    expect(denied).to include(wrapped: true, allowed: false, transformed: false)
   end
 
   it 'evaluates a wrapped relationship and correlates its signal with a child task' do

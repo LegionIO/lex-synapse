@@ -4,6 +4,7 @@ require 'legion/logging/helper'
 
 require 'legion/data/model'
 require 'legion/extensions/synapse/helpers/confidence'
+require 'legion/extensions/synapse/helpers/relationship_wrapper'
 require 'legion/extensions/synapse/data'
 
 module Legion
@@ -16,9 +17,10 @@ module Legion
 
           def crystallize(signal_pairs: nil, threshold: settings[:crystallize][:emergence_threshold], **)
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
+            recover_task_outcomes if signal_pairs.nil?
+            created = signal_pairs.nil? ? enroll_relationships : []
             signal_pairs ||= observed_task_pairs
             log.debug { "crystallize threshold=#{threshold}" }
-            created = []
 
             signal_pairs.each do |pair|
               next if pair[:count] < threshold
@@ -45,6 +47,48 @@ module Legion
           end
 
           private
+
+          def recover_task_outcomes
+            limit = settings[:crystallize][:outcome_recovery_limit]
+            raise ArgumentError, 'extensions.synapse.crystallize.outcome_recovery_limit must be a nonnegative integer' unless limit.is_a?(Integer) && limit >= 0
+            return if limit.zero?
+
+            # Standalone clients may not have the host's task and function tables.
+            return unless (%w[task function runner] - Array(Legion::Data::Models.loaded_models)).empty?
+
+            require 'legion/extensions/synapse/integration'
+            Legion::Extensions::Synapse::Integration.recover_outcomes(limit: limit)
+          end
+
+          def enroll_relationships
+            ids = settings[:crystallize][:relationship_ids]
+            unless ids.is_a?(Array) && ids.all? { |id| id.is_a?(Integer) && id.positive? }
+              raise ArgumentError, 'extensions.synapse.crystallize.relationship_ids must contain positive integers'
+            end
+            return [] if ids.empty?
+
+            pending = ids.uniq - Legion::Data::Model::Synapse::Synapse.where(relationship_id: ids).select_map(:relationship_id)
+            return [] if pending.empty?
+
+            # A selected relationship can be visible to several hosts. Recheck
+            # inside the transaction and leave already learned state alone.
+            model = Legion::Data::Model::Relationship
+            options = model.db.database_type == :sqlite ? { mode: :immediate } : {}
+            targets = Legion::Data::Model::Function.where(active: true, remote_invocable: true).select(:id)
+            model.db.transaction(**options) do
+              rows = model.where(id: pending, active: true, action_id: targets).exclude(trigger_id: nil).order(:id).for_update.all
+              missing = pending - rows.map(&:id)
+              log.warn("crystallize skipped unavailable relationships=#{missing.join(',')}") unless missing.empty?
+              existing = Legion::Data::Model::Synapse::Synapse.where(relationship_id: pending).select_map(:relationship_id)
+              rows.filter_map do |relationship|
+                next if existing.include?(relationship.id)
+
+                synapse = Legion::Extensions::Synapse::Helpers::RelationshipWrapper.wrap(relationship: relationship)
+                log.info("crystallize enrolled relationship_id=#{relationship.id} synapse_id=#{synapse.id}")
+                { id: synapse.id, source: synapse.source_function_id, target: synapse.target_function_id }
+              end
+            end
+          end
 
           def observed_task_pairs
             # Standalone clients may supply explicit pairs without loading the host task history.

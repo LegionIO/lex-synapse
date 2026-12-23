@@ -11,6 +11,64 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Crystallize do
     Legion::Data::Model::Synapse::Synapse.where(origin: 'emergent').delete
   end
 
+  describe 'explicit relationship enrollment' do
+    let(:ids) { [11, 11, 12, 13, 14] }
+
+    around do |example|
+      Legion::Settings.with_overlay(extensions: { synapse: { crystallize: { relationship_ids: ids } } }) { example.run }
+    end
+
+    before do
+      DB.create_table(:synapse_test_functions) do
+        primary_key :id
+        TrueClass :active, default: true
+        TrueClass :remote_invocable, default: true
+      end
+      DB.create_table(:synapse_test_relationships) do
+        primary_key :id
+        TrueClass :active, default: true
+        Integer :trigger_id
+        Integer :action_id
+        String :transformation
+        String :engine
+      end
+      stub_const('Legion::Data::Model::Relationship', Class.new(Sequel::Model) { set_dataset :synapse_test_relationships })
+      stub_const('Legion::Data::Model::Function', Class.new(Sequel::Model) { set_dataset :synapse_test_functions })
+      Legion::Data::Model::Function.insert(id: 1)
+      Legion::Data::Model::Function.insert(id: 2)
+      Legion::Data::Model::Function.insert(id: 3, remote_invocable: false)
+      Legion::Data::Model::Relationship.insert(id: 11, trigger_id: 1, action_id: 2, transformation: '$.results', engine: 'jsonpath')
+      Legion::Data::Model::Relationship.insert(id: 12, trigger_id: 1, action_id: 2, active: false)
+      Legion::Data::Model::Relationship.insert(id: 13, trigger_id: 1, action_id: 3)
+      Legion::Data::Model::Relationship.insert(id: 15, trigger_id: 1, action_id: 2)
+    end
+
+    after do
+      Legion::Data::Model::Synapse::Synapse.where(relationship_id: 11).delete
+      DB.drop_table(:synapse_test_relationships, :synapse_test_functions)
+    end
+
+    it 'opts in only configured live relationships and keeps learned state across cycles' do
+      result = crystallizer.crystallize
+      expect(result[:count]).to eq(1)
+      route = Legion::Data::Model::Synapse::Synapse[result[:created].first.fetch(:id)]
+      expect(route.values).to include(relationship_id: 11, origin: 'explicit', source_function_id: 1, target_function_id: 2)
+      expect(Legion::JSON.load(route.transform)).to include(engine: 'jsonpath', template: '$.results')
+      route.update(confidence: 0.9, status: 'dampened')
+      expect(crystallizer.crystallize[:count]).to eq(0)
+      expect(route.refresh.values).to include(confidence: 0.9, status: 'dampened')
+    end
+
+    it 'does not alter routing for a supplied sample' do
+      expect(crystallizer.crystallize(signal_pairs: [])[:count]).to eq(0)
+    end
+
+    it 'rejects an invalid selector before creating any relationships' do
+      ids << '*'
+      expect { crystallizer.crystallize }.to raise_error(ArgumentError, /relationship_ids/)
+    end
+  end
+
   describe 'scheduled traffic discovery' do
     before do
       DB.create_table(:tasks) do

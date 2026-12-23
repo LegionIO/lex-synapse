@@ -19,6 +19,32 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::RelationshipWrapper do
   end
 
   describe '.wrap' do
+    it 'accepts the native trigger and action fields and keeps the selected transformer engine' do
+      row = { id: 12, trigger_id: 13, action_id: 14, transformation: '$.results', engine: 'jsonpath' }
+      wrapped = described_class.wrap(relationship: row)
+      expect(wrapped.values).to include(relationship_id: 12, source_function_id: 13, target_function_id: 14)
+      expect(Legion::JSON.load(wrapped.transform)).to eq(template: '$.results', engine: 'jsonpath')
+      expect(described_class.wrap(row).id).to eq(wrapped.id)
+    end
+
+    it 'accepts Tasker lookup rows without losing structured conditions or an existing template' do
+      row = { relationship_id: 12, trigger_id: 13, function_id: 14, conditions: { all: [] }, transformation: { template: 'fixed' } }
+      wrapped = described_class.wrap(**row)
+      expect(Legion::JSON.load(wrapped.attention)).to eq(all: [])
+      expect(Legion::JSON.load(wrapped.transform)).to eq(template: 'fixed')
+    end
+
+    it 'ignores empty relationship placeholders without inventing a transform' do
+      wrapped = described_class.wrap(relationship.merge(conditions: '{}', transformation: 'null'))
+      expect(wrapped.values).to include(attention: nil, transform: nil)
+    end
+
+    it 'cannot attach a missing ID or function pair to an unrelated unwrapped synapse' do
+      expect { described_class.wrap(relationship.except(:id)) }.to raise_error(ArgumentError, /relationship id/)
+      expect { described_class.wrap(relationship.except(:trigger_function_id)) }.to raise_error(ArgumentError, /source/)
+      expect(Legion::Data::Model::Synapse::Synapse.count).to be_zero
+    end
+
     it 'creates a synapse from the relationship hash' do
       synapse = described_class.wrap(relationship)
       expect(synapse).not_to be_nil

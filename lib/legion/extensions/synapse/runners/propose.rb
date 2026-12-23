@@ -30,16 +30,18 @@ module Legion
             log.debug { "propose_reactive synapse_id=#{synapse.id} signal_id=#{signal_id} transform_success=#{transform_result[:success]}" }
             proposals = []
 
-            # Trigger 1: No transform template exists
-            proposals << propose_llm_transform(synapse, payload, signal_id, transformer_client) if synapse.transform.nil? || synapse.transform.to_s.strip.empty?
+            unless attention_result[:passed] == true
+              review = review_filter(synapse: synapse, payload: payload, signal_id: signal_id, transformer_client: transformer_client)
+              return { proposals: [review].compact }
+            end
 
-            # Trigger 2: Transform failed
-            if transform_result[:success] == false && synapse.transform && !synapse.transform.to_s.strip.empty?
+            if synapse.transform.to_s.strip.empty?
+              proposals << propose_llm_transform(synapse, payload, signal_id, transformer_client) unless dedup_exists?(synapse.id, 'llm_transform', 'reactive')
+            elsif transform_result[:success] == false && !dedup_exists?(synapse.id, 'transform_mutation', 'reactive')
               proposals << propose_transform_fix(synapse, payload, signal_id, transform_result, transformer_client)
             end
 
-            # Trigger 3: Pain correlation — attention passed but recent downstream failures
-            proposals << propose_attention_adjustment(synapse, payload, signal_id, transformer_client) if attention_result[:passed]
+            proposals << propose_attention_adjustment(synapse, payload, signal_id, transformer_client)
 
             results = proposals.compact
             elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
@@ -60,28 +62,16 @@ module Legion
 
             all_proposals = []
 
-            Legion::Data::Model::Synapse::Synapse.where(status: 'active').all.each do |synapse|
+            Legion::Data::Model::Synapse::Synapse.where(status: 'active').order(:id).all.each do |synapse|
+              break if all_proposals.size >= max_per_run
               next unless Legion::Extensions::Synapse::Helpers::Confidence.can_self_modify?(confidence: synapse.confidence)
 
-              count = 0
-              proposal = analyze_success_rate(synapse)
-              if proposal
-                all_proposals << proposal
-                count += 1
-              end
+              transform = analyze_success_rate(synapse) || analyze_payload_drift(synapse)
+              all_proposals << transform if transform
+              next if all_proposals.size >= max_per_run
 
-              if count < max_per_run
-                proposal = analyze_payload_drift(synapse)
-                if proposal
-                  all_proposals << proposal
-                  count += 1
-                end
-              end
-
-              if count < max_per_run
-                proposal = analyze_routing(synapse)
-                all_proposals << proposal if proposal
-              end
+              route = analyze_routing(synapse)
+              all_proposals << route if route
             end
 
             elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
@@ -94,6 +84,19 @@ module Legion
           end
 
           private
+
+          def review_filter(synapse:, payload:, signal_id:, transformer_client:)
+            return if dedup_exists?(synapse.id, 'attention_mutation', 'reactive')
+
+            schema = infer_schema(payload)
+            prompt = "An attention rule declined this input before transformation. The rule is #{synapse.attention}. " \
+                     "The input schema is #{Legion::JSON.dump(schema)}. Suggest one check that would confirm whether this " \
+                     'decision was appropriate. Return a JSON object with a question and an expected observation.'
+            result = call_llm(transformer_client: transformer_client, prompt: prompt, operation: __method__, synapse_id: synapse.id)
+            create_proposal(synapse: synapse, signal_id: signal_id, proposal_type: 'attention_mutation', trigger: 'reactive',
+                            inputs: Legion::JSON.dump({ payload_schema: schema }), output: result[:output], review_only: true,
+                            rationale: 'attention declined the input before transformation')
+          end
 
           def propose_llm_transform(synapse, payload, signal_id, transformer_client)
             source_schema = infer_schema(payload)
@@ -129,10 +132,10 @@ module Legion
           def propose_attention_adjustment(synapse, payload, signal_id, transformer_client)
             threshold = settings[:proposals][:pain_correlation_threshold]
             return unless threshold.positive?
+            return if dedup_exists?(synapse.id, 'attention_mutation', 'reactive')
 
             context_limit = settings[:proposals][:failure_context_limit]
-            failures = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id, downstream_outcome: 'failed')
-                                                                  .order(Sequel.desc(:id)).limit([threshold, context_limit].max).count
+            failures = completed_outcomes(synapse: synapse, limit: [threshold, context_limit].max).count('failed')
             return if failures < threshold
 
             recent_failures = [failures, context_limit].min
@@ -153,10 +156,10 @@ module Legion
             limit = settings[:proposals][:success_sample_limit]
             return unless limit.positive?
 
-            signals = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).order(Sequel.desc(:id)).limit(limit).all
+            signals = transform_attempts(synapse: synapse, limit: limit)
             return if signals.empty? || signals.size < settings[:proposals][:minimum_sample_size]
 
-            success_count = signals.count(&:transform_success)
+            success_count = signals.count(true)
             rate = success_count.to_f / signals.size
             return nil if rate >= threshold
             return nil if dedup_exists?(synapse.id, 'transform_mutation', 'proactive')
@@ -177,10 +180,10 @@ module Legion
             limit = settings[:proposals][:drift_sample_limit]
             return unless limit.positive?
 
-            signals = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).order(Sequel.desc(:id)).limit(limit).all
+            signals = transform_attempts(synapse: synapse, limit: limit)
             return if signals.empty? || signals.size < settings[:proposals][:minimum_sample_size]
 
-            failed = signals.count { |s| !s.transform_success }
+            failed = signals.count(false)
             drift_rate = failed.to_f / signals.size
             return nil if drift_rate < drift_threshold
             return nil if dedup_exists?(synapse.id, 'transform_mutation', 'proactive')
@@ -194,18 +197,34 @@ module Legion
             )
           end
 
-          def analyze_routing(synapse)
-            return nil if dedup_exists?(synapse.id, 'route_change', 'proactive')
+          def transform_attempts(synapse:, limit:)
+            Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id, passed_attention: true)
+                                                       .reverse_order(:id).limit(limit).select_map(:transform_success)
+          end
 
+          def completed_outcomes(synapse:, limit:)
+            Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id, downstream_outcome: %w[success failed])
+                                                       .reverse_order(:id).limit(limit).select_map(:downstream_outcome)
+          end
+
+          def analyze_routing(synapse)
             limit = settings[:proposals][:routing_sample_limit]
             return unless limit.positive?
+            return if dedup_exists?(synapse.id, 'route_change', 'proactive')
 
-            signals = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).order(Sequel.desc(:id)).limit(limit).all
-            return if signals.empty? || signals.size < settings[:proposals][:minimum_sample_size]
+            outcomes = completed_outcomes(synapse: synapse, limit: limit)
+            return if outcomes.empty? || outcomes.size < settings[:proposals][:minimum_sample_size]
 
-            # TODO: implement routing analysis (e.g. detect latency patterns that suggest a better route)
-            log.warn("analyze_routing: no routing analysis implemented for synapse #{synapse.id}")
-            nil
+            failed = outcomes.count('failed')
+            success_rate = (outcomes.size - failed).to_f / outcomes.size
+            return if success_rate >= settings[:proposals][:success_rate_threshold]
+
+            create_proposal(
+              synapse: synapse, signal_id: nil, proposal_type: 'route_change', trigger: 'proactive',
+              inputs: Legion::JSON.dump({ completed: outcomes.size, failed: failed, success_rate: success_rate.round(4) }),
+              output: Legion::JSON.dump({ action: 'review_route', synapse_id: synapse.id }),
+              rationale: "#{failed} of #{outcomes.size} completed downstream tasks failed"
+            )
           end
 
           def dedup_exists?(synapse_id, proposal_type, trigger)
@@ -217,19 +236,33 @@ module Legion
             ).where { created_at >= cutoff }.any?
           end
 
-          def create_proposal(synapse:, signal_id:, proposal_type:, trigger:, inputs:, output:, rationale:)
+          def create_proposal(synapse:, signal_id:, proposal_type:, trigger:, inputs:, output:, rationale:, review_only: false)
+            return if output.nil?
+
+            # Diagnostics and malformed model replies cannot become a live
+            # rule through a subsequent low-impact conflict check.
+            review_only ||= trigger == 'proactive' || !concrete_rule?(type: proposal_type, candidate: Legion::JSON.load(output))
             proposal = Legion::Data::Model::Synapse::SynapseProposal.create(
-              synapse_id:    synapse.id,
-              signal_id:     signal_id,
-              proposal_type: proposal_type,
-              trigger:       trigger,
-              inputs:        inputs,
-              output:        output,
-              rationale:     rationale,
-              status:        'pending'
+              synapse_id:      synapse.id,
+              signal_id:       signal_id,
+              proposal_type:   proposal_type,
+              trigger:         trigger,
+              inputs:          inputs,
+              output:          output,
+              rationale:       rationale,
+              status:          'pending',
+              challenge_state: review_only ? 'review_only' : nil
             )
             log.debug { "proposal created id=#{proposal.id} synapse_id=#{synapse.id} trigger=#{trigger} type=#{proposal_type}" }
             proposal
+          end
+
+          def concrete_rule?(type:, candidate:)
+            return false unless candidate.is_a?(Hash)
+            return candidate.size == 1 && %i[all any].any? { |group| candidate[group].is_a?(Array) } if type == 'attention_mutation'
+
+            template = candidate[:template] || candidate[:transformation]
+            template.is_a?(Hash) || (template.is_a?(String) && !template.strip.empty?)
           end
 
           def call_llm(transformer_client:, prompt:, operation:, synapse_id:, **)
@@ -247,7 +280,7 @@ module Legion
             log.warn("proposal transform failed duration_ms=#{elapsed}") unless result[:success]
             { output: result[:success] ? Legion::JSON.dump(result[:result]) : nil }
           rescue StandardError => e
-            raise if e.is_a?(NoMethodError) || e.is_a?(ArgumentError) || e.is_a?(TypeError)
+            raise if e.is_a?(NameError) || e.is_a?(ArgumentError) || e.is_a?(TypeError)
 
             handle_exception(e, level: :warn, operation: :proposal_llm)
             { output: nil }
@@ -273,23 +306,20 @@ module Legion
           end
 
           def proactive_transform_output(synapse, **metadata)
-            existing = synapse.transform.to_s.strip
-            return existing unless existing.empty?
-
             Legion::JSON.dump(metadata.merge(action: 'review_transform', synapse_id: synapse.id))
           end
 
           def build_transform_prompt(source_schema, target_schema)
             "Given a payload with schema: #{Legion::JSON.dump(source_schema)}, " \
               "generate a JSON transform template that maps it to target schema: #{Legion::JSON.dump(target_schema)}. " \
-              'Return only the JSON template string, no explanation.'
+              'Return a JSON object with a template and an engine. Use a JSONPath selector when the input already contains the required object.'
           end
 
           def build_fix_prompt(current_transform, source_schema, errors)
             "The current transform template is: #{current_transform}. " \
               "It failed with errors: #{Array(errors).join(', ')}. " \
               "The payload schema is: #{Legion::JSON.dump(source_schema)}. " \
-              'Suggest a corrected transform template. Return only the JSON template string.'
+              'Suggest a corrected transformation. Return a JSON object with a template and an engine.'
           end
 
           def build_attention_prompt(current_attention, payload, recent_failures)

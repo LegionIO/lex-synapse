@@ -28,11 +28,12 @@ module Legion
                                   avg_confidence: { type: :number }, emergent_candidates: { type: :integer }, health_score: { type: :number },
                                   blast_distribution: { type: :object } }
             definition :gaia_reflection,
-                       desc: 'Summarize routing health and group recent mutation counts by type and trigger.',
+                       desc: 'Inspect shared workflow outcomes, unresolved deliveries and pending route reviews from the last hour.',
                        remote_invocable: true, mcp_exposed: true, idempotent: true,
                        inputs: {},
                        outputs: { success: { type: :boolean }, summary: { type: :object }, mutations_1h: { type: :integer },
-                                  mutation_types: { type: :object }, mutation_triggers: { type: :object } }
+                                  mutation_types: { type: :object }, mutation_triggers: { type: :object },
+                                  workflow_outcomes_1h: { type: :array }, pending_reviews: { type: :array } }
           end
 
           def gaia_summary(**)
@@ -68,16 +69,20 @@ module Legion
           def gaia_reflection(**)
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             summary = gaia_summary
+            cutoff = Time.now - 3600
+            limit = settings[:proposals][:routing_sample_limit]
             recent_mutations = Legion::Data::Model::Synapse::SynapseMutation
-                               .where { created_at >= Time.now - 3600 }
+                               .where { created_at >= cutoff }
                                .all
 
             reflection = {
-              success:           true,
-              summary:           summary,
-              mutations_1h:      recent_mutations.size,
-              mutation_types:    recent_mutations.map(&:mutation_type).tally,
-              mutation_triggers: recent_mutations.map(&:trigger).tally
+              success:              true,
+              summary:              summary,
+              mutations_1h:         recent_mutations.size,
+              mutation_types:       recent_mutations.map(&:mutation_type).tally,
+              mutation_triggers:    recent_mutations.map(&:trigger).tally,
+              workflow_outcomes_1h: workflow_outcomes(cutoff: cutoff, limit: limit),
+              pending_reviews:      pending_reviews(limit: limit)
             }
             elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
             log.info("gaia_reflection mutations_1h=#{recent_mutations.size} duration_ms=#{elapsed}")
@@ -85,6 +90,36 @@ module Legion
           end
 
           private
+
+          def workflow_outcomes(cutoff:, limit:)
+            return [] unless limit.positive?
+
+            signals = Legion::Data::Model::Synapse::SynapseSignal.where { created_at >= cutoff }.reverse_order(:id).limit(limit)
+                                                                 .select(:synapse_id, :task_id, :passed_attention, :transform_success,
+                                                                         :downstream_outcome, :target_runner_class, :target_function)
+            signals.all.group_by(&:synapse_id).map do |id, rows|
+              counts = rows.map { |row| outcome_kind(row: row) }.tally
+              target = rows.find(&:target_runner_class)
+              { synapse_id: id, runner: target&.target_runner_class, function: target&.target_function,
+                signals: rows.size, outcomes: counts }.compact
+            end
+          end
+
+          def outcome_kind(row:)
+            return row.downstream_outcome.to_sym if row.downstream_outcome
+            return :pending if row.task_id
+            return :unconfirmed if row.transform_success
+
+            row.passed_attention ? :transform_failed : :filtered
+          end
+
+          def pending_reviews(limit:)
+            return [] unless limit.positive?
+
+            Legion::Data::Model::Synapse::SynapseProposal.where(status: 'pending', challenge_state: %w[review_only challenged deferred])
+                                                         .reverse_order(:id).limit(limit)
+                                                         .select(:id, :synapse_id, :proposal_type, :trigger, :challenge_state).map(&:values)
+          end
 
           def avg_confidence(synapses)
             return 0.0 if synapses.empty?

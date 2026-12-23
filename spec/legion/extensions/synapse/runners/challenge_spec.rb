@@ -176,6 +176,32 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
       expect(runner.challenges(proposal_id: proposal.id).first.outcome).to be_nil
     end
 
+    it 'uses fresh final outcomes for a wrapped route and grades a review only once' do
+      settings_default[:outcome_observation_window] = 2
+      synapse.update(relationship_id: 13)
+      proposal.update(reviewed_at: Time.now)
+      model = Legion::Data::Model::Synapse::SynapseSignal
+      model.create(synapse_id: synapse.id, passed_attention: true, transform_success: true,
+                   downstream_outcome: 'success', created_at: Time.now - 60)
+      model.create(synapse_id: synapse.id, passed_attention: false, transform_success: false, created_at: Time.now)
+      model.create(synapse_id: synapse.id, passed_attention: true, transform_success: true, created_at: Time.now)
+      pending = model.create(synapse_id: synapse.id, task_id: 12, passed_attention: true, transform_success: true, created_at: Time.now)
+      model.create(synapse_id: synapse.id, task_id: 13, passed_attention: true, transform_success: true,
+                   downstream_outcome: 'failed', created_at: Time.now)
+      expect(runner.resolve_challenge_outcomes(proposal_id: proposal.id)).to include(error: 'insufficient signals')
+      expect(runner.run_challenge_cycle[:resolved]).to eq(0)
+
+      pending.update(downstream_outcome: 'failed')
+      expect(runner.run_challenge_cycle[:resolved]).to eq(1)
+      review = runner.challenges(proposal_id: proposal.id).first
+      expect(review.outcome).to eq('incorrect')
+      confidence = review.challenger_confidence
+
+      expect(runner.resolve_challenge_outcomes(proposal_id: proposal.id)).to include(success_rate: 0.0, resolved: 0)
+      expect(runner.run_challenge_cycle[:resolved]).to eq(0)
+      expect(review.refresh.challenger_confidence).to eq(confidence)
+    end
+
     it 'marks challenger correct when proposal improved outcomes' do
       55.times do
         Legion::Data::Model::Synapse::SynapseSignal.create(

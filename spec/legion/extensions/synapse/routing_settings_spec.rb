@@ -136,6 +136,11 @@ RSpec.describe Legion::Extensions::Synapse, 'routing settings' do
       expect(client.challenge_proposal(proposal_id: proposal.id)[:decision]).to eq('auto_accepted')
       expect(proposal.refresh.impact_score).to eq(0)
       expect(client.apply_proposal(proposal_id: proposal.id)[:success]).to be(true)
+      expect(client.resolve_challenge_outcomes(proposal_id: proposal.id)).to include(error: 'insufficient signals')
+      2.times do |index|
+        Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id, passed_attention: true,
+                                                           transform_success: index.zero?, created_at: Time.now)
+      end
       expect(client.resolve_challenge_outcomes(proposal_id: proposal.id)).to include(success_rate: 0.5, resolved: 1)
       expect(client.challenges(proposal_id: proposal.id).first.outcome).to eq('correct')
     end

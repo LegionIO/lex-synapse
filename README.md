@@ -157,6 +157,8 @@ matching pairs, and previews eligible Apollo entries by default.
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `routing_strategy` | `direct` | Strategy for new, wrapped and emergent routes, and seeded patterns without a strategy. Explicit choices take precedence. |
+| `crystallize.relationship_ids` | `[]` | Explicitly wrap these active workflow relationships at the next maintenance tick. No relationship is enrolled by default. |
+| `crystallize.outcome_recovery_limit` | 50 | Reconcile this many missed destination outcomes per maintenance tick. Zero disables reconciliation. |
 | `crystallize.traffic_sample_limit` | 1000 | Maximum completed children to inspect. Zero disables automatic sampling. |
 | `crystallize.emergence_threshold` | 20 | Minimum occurrences of a function pair. A call can override it with `threshold:`. |
 | `pain.consecutive_failure_threshold` | 3 | Number of consecutive completed failures that triggers automatic reversion. Zero disables streak tracking and auto-revert. |
@@ -177,11 +179,11 @@ to 60. `proposals.proactive_interval` defaults to 300. The reporting windows for
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `proposals.minimum_sample_size` | 10 | Smallest nonempty sample eligible for analysis. |
-| `proposals.success_sample_limit`, `proposals.drift_sample_limit`, `proposals.routing_sample_limit` | 100, 50, 50 | Bound each analysis to the latest signals. Zero skips that analysis. Routing analysis currently logs a warning when enough signals exist. |
+| `proposals.success_sample_limit`, `proposals.drift_sample_limit`, `proposals.routing_sample_limit` | 100, 50, 50 | Sample recent transform attempts or completed downstream deliveries. Zero skips that analysis. The routing limit also bounds samples and review entries in GAIA reflection. |
 | `proposals.pain_correlation_threshold`, `proposals.failure_context_limit` | 3, 10 | Trigger attention review after enough failures and bound the count shared with the reviewer. A zero threshold disables this trigger. |
 | `challenge.impact_weights` | `llm_transform` 0.7, `transform_mutation` 0.5, `attention_mutation` 0.6, `route_change` 0.8, `unknown` 0.5 | Weight each proposal type from 0 to 1. Partial overrides preserve the other weights. |
 | `challenge.minimum_baseline_throughput`, `challenge.maximum_throughput_factor`, `challenge.confidence_impact_scale` | 1, 2, 0.1 | Set the denominator floor and cap for observed impact, and the scale for estimated confidence impact. |
-| `challenge.outcome_observation_window`, `challenge.outcome_success_threshold` | 50, 0.7 | Grade applied proposals by the fraction of successful transformations. A zero window suspends grading. |
+| `challenge.outcome_observation_window`, `challenge.outcome_success_threshold` | 50, 0.7 | Grade each review once on fresh evidence following application. A zero window suspends grading. |
 | `challenge.challenger_history_limit`, `challenge.reasoning_limit` | 20, 200 | Limit the number of resolved reviews used to estimate trust and the characters retained from reviewer explanations. Zero history uses the starting confidence. |
 | `blast_radius.multipliers` | `low` 1, `med` 1.5, `high` 2, `critical` 3, `unknown` 1 | Scale proposal impact. HIGH and CRITICAL still require review even with a zero multiplier. |
 | `knowledge.promotion_confidence_threshold`, `knowledge.stability_hours`, `knowledge.publish` | 0.9, 24, true | Require sufficient confidence and an unchanged active route for this long. Set `knowledge.publish` to false to preview entries by default. |
@@ -202,18 +204,32 @@ Main signal flow: load synapse → check autonomy → run attention (conditioner
 
 ### Task-chain integration
 
-The lex-synapse side is implemented here; live dispatch requires the lex-tasker companion tracked in [#18](https://github.com/LegionIO/lex-synapse/issues/18). With that companion and this extension loaded, relationships explicitly wrapped
+Live dispatch requires the [Tasker integration](https://github.com/LegionIO/lex-tasker/pull/10). With that companion and this extension loaded, relationships explicitly wrapped
 as synapses are evaluated before child task creation. Unwrapped relationships retain
 the ordinary conditioner/transformer pipeline. Suppressed or unavailable evaluations
 do not dispatch a child; accepted evaluations pass their result directly to the target
 without applying the relationship's rules a second time. Task payloads must be hashes.
 Delayed children retain the evaluated payload and its signal correlation.
 
+Run Synapse migration 013 before using Tasker evaluation keys. The host runs
+this extension migration while building Synapse against a connected Data store.
+It leaves unkeyed history intact. Each tracked child has a key derived from
+the parent task, relationship and result position. Repeated deliveries recover
+the original decision, including rejections. Only changed transformed results
+are copied to the decision receipt. A successful keyed decision earns confidence
+once the destination completes. Standalone evaluations and untracked polls keep
+their existing behavior.
+
 The LegionIO host's `task.failed` and `task.completed` events update the correlated
 signal by task ID and target runner/function. Intermediate stage events and repeated
 completion events do not count as additional outcomes. This integration uses the host
 event bus for outcomes and synchronous evaluation at dispatch; it does not depend on
 an AMQP producer publishing `synapse.evaluate` or `task.failed`.
+
+If another worker completed the task or the process missed that event, Crystallize
+also checks persisted terminal tasks. The relationship, function ID, runner name
+and function name must all match the attached signal. Late events use the same
+conditional write and cannot repeat a confidence adjustment.
 
 ### Pain
 `handle_pain(synapse_id:, task_id: nil, signal_id: nil, **)`
@@ -252,7 +268,12 @@ Aggregates stats: confidence, status, 24h signal count, success rate, last mutat
 
 ### GAIA, knowledge entries, and blast radius
 
-`gaia_summary(**)` returns aggregate health; `gaia_reflection(**)` adds recent mutation information.
+`gaia_summary(**)` returns aggregate health. `gaia_reflection(**)` adds recent mutation information,
+`workflow_outcomes_1h` and `pending_reviews`. These reflect the shared workflow catalog.
+Each route reports counts of confirmed successes and failures, pending work, evaluations
+without an attached task, filter rejections and transform failures. The review entries
+identify the synapse, proposal, trigger and review state. A human's preferences come
+from their separate, scoped feedback.
 
 `promote(synapse_id: nil, apollo_client: nil, publish: true, **)` publishes through the optional loaded `Legion::Apollo` client or an injected client implementing its `ingest`/`retrieve` API. Under the default settings, eligible synapses are active, have confidence at least 0.9, are at least 24 hours old, and have no mutations in the last 24 hours. `publish: false` previews `candidates`. Candidates never count as published. `promoted` and `count` require a persisted entry ID or Apollo's persisted-duplicate result. Async responses appear only in `submitted`. They do not establish durable storage. Failures appear in `errors`, and unavailable Apollo returns an explicit error. Apollo deduplicates identical content by hash and treats a changed snapshot as a new pattern.
 
@@ -260,15 +281,34 @@ Aggregates stats: confidence, status, 24h signal count, success rate, last mutat
 
 Standalone clients can receive `apollo_client:` at construction. Synapse always requests global scope; Apollo installation, startup, authorization, and durable backend availability remain operator responsibilities.
 
-`compute(**)` recomputes blast-radius tiers from the active routing graph. `blast_tier(synapse_id:)` returns a stored tier. The private `analyze_routing` proposal stub is not a blast-radius API.
+`compute(**)` recomputes blast-radius tiers from the active routing graph. `blast_tier(synapse_id:)` returns a stored tier.
 
 ## Relationship Wrapper
 
-Wrap existing Layer 1 relationships as synapses (opt-in, zero breaking changes):
+Use the ID returned by a workflow installation to enroll exactly the intended
+relationship. On a host with the shared Data models loaded, the manual form is
+
+```ruby
+relationship = Legion::Data::Model::Relationship[42]
+route = Legion::Extensions::Synapse::Helpers::RelationshipWrapper.wrap(relationship: relationship)
+```
+
+For automatic enrollment, set `extensions.synapse.crystallize.relationship_ids`
+to a list of positive relationship IDs such as `[42]`. The Crystallize timer
+skips unavailable targets and existing enrollments. Repeated ticks preserve the
+route ID, confidence and mutation history. Removing an ID from the configuration
+stops future enrollment and leaves existing records alone. Passing explicit
+`signal_pairs:` to `crystallize` runs only that sample.
+
+The wrapper reads `trigger_id`, `action_id` and `engine` from a Data relationship.
+A condition can reference `results.label` and `function_args.scheduled`. The
+JSONPath engine can select `$.results.record` for the destination. Existing
+callers can still supply their original positional hash.
 
 ```ruby
 relationship = { id: 42, trigger_function_id: 1, function_id: 2,
-                 conditions: '{"all":[...]}', transformation: '{"template":"..."}' }
+                 conditions: '{"all":[{"fact":"results.label","operator":"equal","value":"warehouse"}]}',
+                 transformation: '{"template":"$.results.record","engine":"jsonpath"}' }
 synapse = Legion::Extensions::Synapse::Helpers::RelationshipWrapper.wrap(relationship)
 ```
 
@@ -322,7 +362,7 @@ read-only operations through the host registry.
 | --- | --- |
 | `legion-synapse-report-report` | Inspect a synapse's confidence and delivery counts by `synapse_id`. |
 | `legion-synapse-gaia_report-gaia_summary` | Summarize routing health and blast radius. |
-| `legion-synapse-gaia_report-gaia_reflection` | Include recent mutation counts by type and trigger. |
+| `legion-synapse-gaia_report-gaia_reflection` | Inspect shared workflow outcomes, review requests and recent mutation counts. |
 
 These reports exclude rule bodies and individual human assessments. Routing
 changes, proposal execution and knowledge publication remain separate from
@@ -358,7 +398,18 @@ Only active synapses with at least one complete hour since their most recent sig
 
 Configure `extensions.synapse.proposals` and `extensions.synapse.challenge` using symbol keys through `Legion::Settings` (JSON configuration keys are normalized by the loader). Defaults are exposed by `Legion::Extensions::Synapse.default_settings`. Standalone clients use the same settings and defaults. Migrate the former top-level `lex-synapse` section to `extensions.synapse`; that legacy path is no longer read.
 
-Set `extensions.synapse.proposals.max_per_run` to zero to suppress new proactive proposals while keeping reactive evaluation enabled. Set `extensions.synapse.challenge.max_per_cycle` to zero to suspend challenge cycles.
+`extensions.synapse.proposals.max_per_run` bounds the number of new proactive
+proposals across all routes in a single run. Set it to zero to disable proactive
+proposals while keeping reactive evaluation enabled. Set
+`extensions.synapse.challenge.max_per_cycle` to zero to suspend challenge cycles.
+
+The proactive analysis checks actual completed destination outcomes separately
+from transform attempts. Clean filter rejections do not count as failed
+transforms. Diagnostic suggestions have `challenge_state: review_only` and
+remain visible for investigation. They cannot be installed as templates or
+routing strategies. A review of an applied change waits for the first complete
+window of new evidence. A linked delivery requires a final task outcome.
+Standalone routes can still use measured transformation results.
 
 By default, scheduled crystallization samples the latest 1000 completed child tasks through `Legion::Data::Model::Task` and groups their parent/child function IDs. At least 20 sampled edges are required for an observing emergent synapse. Failed or pending children do not count. Existing function pairs are skipped on later cycles. Standalone callers can supply `signal_pairs:` explicitly. An empty array disables collection for that call.
 

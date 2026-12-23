@@ -15,7 +15,8 @@ module Legion
           include Legion::Logging::Helper
           include Legion::Extensions::Synapse::Runners::Propose
 
-          def evaluate(synapse_id:, payload: {}, conditioner_client: nil, transformer_client: nil, **)
+          def evaluate(synapse_id:, payload: {}, conditioner_client: nil, transformer_client: nil, **context)
+            observed_at = Time.now
             synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
             unless synapse
               log.warn("#{__method__} rejected synapse_id=#{synapse_id} reason=not_found")
@@ -26,6 +27,10 @@ module Legion
               return { success: false, error: 'synapse not active' }
             end
 
+            key = context[:evaluation_key] if context.key?(:relationship_input)
+            previous = existing_signal(synapse_id: synapse.id, key: key)
+            return recorded_decision(signal: previous, payload: payload) if previous
+
             # Keep one mode through attention and transformation. A settings
             # reload must not elevate an observation while it is in flight.
             initial_confidence = synapse.confidence
@@ -34,18 +39,14 @@ module Legion
             start_time = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond)
 
             log.debug { "evaluate synapse_id=#{synapse.id} confidence=#{initial_confidence} mode=#{mode}" }
-            # Step 1: Attention check
-            attention_result = check_attention(synapse, payload, mode, conditioner_client)
+            input = context.fetch(:relationship_input, payload)
+            attention_result = check_attention(synapse, input, mode, conditioner_client)
             # Unavailable execution is not evidence for confidence or proposal learning.
             log.debug { "evaluate attention measured=#{attention_result[:observed_passed]} passed=#{attention_result[:passed]}" }
-            if attention_result[:unavailable]
-              return unavailable_result(mode: mode, payload: payload, passed: attention_result[:passed], error: attention_result[:error],
-                                        start_time: start_time)
-            end
-
-            # Step 2: Transform (if attention passed and confidence allows)
-            transform_result = if attention_result[:passed] && %i[transform autonomous].include?(mode)
-                                 run_transform(synapse, payload, transformer_client)
+            transform_result = if attention_result[:unavailable]
+                                 attention_result
+                               elsif attention_result[:passed] && %i[transform autonomous].include?(mode)
+                                 run_transform(synapse, payload, transformer_client, input: input)
                                else
                                  { success: attention_result[:passed], result: payload }
                                end
@@ -55,16 +56,13 @@ module Legion
                                         start_time: start_time)
             end
 
-            # Step 3: Record signal
             elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - start_time
-            signal_record = record_signal(synapse, attention_result[:observed_passed], transform_result[:success], elapsed,
-                                          success_credit_pending: mode == :observe && transform_result[:success])
+            signal_record, new_confidence = record_evaluation(
+              synapse: synapse, key: key, mode: mode, payload: payload, observed_at: observed_at, elapsed: elapsed,
+              attention: attention_result, transform: transform_result
+            )
+            return recorded_decision(signal: signal_record, payload: payload) unless new_confidence
 
-            # Step 4: Observation and correct filtering are neutral; transform failures are penalized once.
-            new_confidence = adjust_evaluation_confidence(synapse: synapse, transform_result: transform_result,
-                                                          mode: mode, attention_result: attention_result)
-
-            # Step 5: Generate proposals if autonomous
             promoted = new_confidence > initial_confidence && new_confidence >= promotion_threshold &&
                        Legion::Extensions::Synapse::Helpers::Confidence.can_self_modify?(confidence: new_confidence)
             if (mode == :autonomous || promoted) && Legion::Extensions::Synapse::Helpers::Proposals.reactive?
@@ -105,11 +103,10 @@ module Legion
             }
           end
 
-          def adjust_evaluation_confidence(synapse:, transform_result:, mode:, attention_result:)
-            return synapse.confidence if mode == :observe || !attention_result[:passed]
-            return synapse.confidence if transform_result[:validation_failure]
+          def adjust_evaluation_confidence(synapse:, transform_result:, pending:, attention_result:)
+            return synapse.confidence if pending || !attention_result[:passed]
 
-            event = transform_result[:success] ? :success : :failure
+            event = transform_result[:success] ? :success : :validation_failure
             Legion::Extensions::Synapse::Helpers::Confidence.adjust_persisted(synapse: synapse, event: event)
           end
 
@@ -122,7 +119,7 @@ module Legion
             { passed: mode == :observe || result[:valid], observed_passed: result[:valid] }
           end
 
-          def run_transform(synapse, payload, transformer_client)
+          def run_transform(synapse, payload, transformer_client, input:)
             return { success: true, result: payload } if synapse.transform.nil? || synapse.transform.empty?
             return { success: false, result: payload, unavailable: true, error: 'transformer unavailable' } unless transformer_client
 
@@ -136,7 +133,7 @@ module Legion
             end
             result = transformer_client.transform(
               transformation: template,
-              payload:        payload,
+              payload:        input,
               engine:         engine,
               schema:         transform_def[:schema]
             )
@@ -145,19 +142,48 @@ module Legion
               { success: true, transformed: true, result: result[:result] }
             else
               log.warn("evaluate rejected transform synapse_id=#{synapse.id} reason=validation_failed")
-              Legion::Extensions::Synapse::Helpers::Confidence.adjust_persisted(synapse: synapse, event: :validation_failure)
-              { success: false, result: payload, error: result[:errors], validation_failure: true }
+              { success: false, result: payload, error: result[:errors] }
             end
           end
 
-          def record_signal(synapse, passed_attention, transform_success, latency_ms, success_credit_pending: false)
-            Legion::Data::Model::Synapse::SynapseSignal.create(
-              synapse_id:             synapse.id,
-              passed_attention:       passed_attention,
-              transform_success:      transform_success,
-              latency_ms:             latency_ms.to_i,
-              success_credit_pending: success_credit_pending
-            )
+          def existing_signal(synapse_id:, key:)
+            return if key.nil?
+            raise ArgumentError, 'evaluation_key must be a nonempty string' unless key.is_a?(String) && !key.strip.empty?
+
+            Legion::Data::Model::Synapse::SynapseSignal.first(synapse_id: synapse_id, evaluation_key: key)
+          end
+
+          def record_evaluation(synapse:, key:, mode:, payload:, observed_at:, elapsed:, attention:, transform:)
+            pending = transform[:success] && (mode == :observe || !key.nil?)
+            fields = { synapse_id: synapse.id, created_at: observed_at, passed_attention: attention[:observed_passed],
+                       transform_success: transform[:success], latency_ms: elapsed, success_credit_pending: pending }
+            if key
+              decision = { mode: mode, passed: attention[:passed], transformed: transform[:transformed] == true }
+              decision[:result] = transform[:result] if decision[:transformed] && transform[:result] != payload
+              fields[:evaluation_key] = key
+              fields[:evaluation_result] = Legion::JSON.dump(decision)
+            end
+
+            # Only the winning signal earns an adjustment. External work stays
+            # outside this transaction, including any subsequent model review.
+            model = Legion::Data::Model::Synapse::SynapseSignal
+            options = model.db.database_type == :sqlite ? { mode: :immediate } : {}
+            model.db.transaction(savepoint: true, retry_on: Sequel::UniqueConstraintViolation, **options) do
+              prior = existing_signal(synapse_id: synapse.id, key: key)
+              next [prior, nil] if prior
+
+              signal = model.create(fields)
+              score = adjust_evaluation_confidence(synapse: synapse, transform_result: transform, pending: pending, attention_result: attention)
+              [signal, score]
+            end
+          end
+
+          def recorded_decision(signal:, payload:)
+            decision = Legion::JSON.load(signal.evaluation_result)
+            log.debug { "evaluate replay synapse_id=#{signal.synapse_id} signal_id=#{signal.id} passed=#{decision[:passed]}" }
+            { signal_id: signal.id, success: signal.transform_success, latency_ms: signal.latency_ms,
+              passed: decision.fetch(:passed), mode: decision.fetch(:mode).to_sym,
+              transformed: decision.fetch(:transformed), result: decision.fetch(:result, payload) }
           end
         end
       end

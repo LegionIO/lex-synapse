@@ -1,11 +1,21 @@
 # Changelog
 
-## [0.4.42] - 2026-12-22
+## [0.4.42] - 2026-12-23
 ### Added
+- Enroll selected active relationships from `extensions.synapse.crystallize.relationship_ids`. The default is empty. The existing helper also accepts named Data relationships and legacy hashes.
+- Migration 013 adds nullable evaluation keys and decision receipts to signals. Tasker can reuse each accepted or declined result after a retry or restart. A unique index separates result positions and preserves all existing unkeyed history.
+- Reconcile missed destination events from matching terminal task rows during Crystallize. `crystallize.outcome_recovery_limit` defaults to 50. Zero disables this check.
+- Include bounded workflow outcomes and pending reviews in `gaia_reflection`. Record a review request when downstream delivery degrades even though transformation succeeds.
 - Emit a purple `gaia_llm_call` log entry before each explicit LLM transform, reactive proposal or model review request. Include operation names and input sizes without prompt or payload contents.
 - Trace routing decisions, confidence updates, actor schedules and verified human feedback with native Legion Logging.
 - Report evaluation and downstream task outcomes separately, including elapsed times. Distinguish deferred reviews, applied proposals and confirmed Apollo publications.
 - Warn when a required client is unavailable, a signal cannot be correlated or a review expires. Preserve the active logging context and existing return values.
+
+### Fixed
+- Read Tasker trigger and action IDs, conditions on `results`, the original `function_args`, the selected engine and the registered function signature. Preserve pass-through business arguments.
+- Award confidence for a keyed Tasker decision only when its destination completes. A retry cannot duplicate the signal, outcome or reward. Unkeyed callers keep the existing scoring contract.
+- Grade reviewers once against fresh outcomes after their change. Exclude pending deliveries and clean filter rejections from failure evidence.
+- Bound proactive proposals across the run. Keep diagnostic suggestions out of automatic application and leave previously applied proposals closed.
 
 ## [0.4.41] - 2026-12-18
 ### Added

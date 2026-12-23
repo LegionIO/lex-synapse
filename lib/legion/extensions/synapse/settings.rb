@@ -12,7 +12,7 @@ module Legion
       def self.default_settings(**)
         {
           routing_strategy: 'direct',
-          crystallize:      { interval_seconds: 300, emergence_threshold: 20, traffic_sample_limit: 1000 },
+          crystallize:      { interval_seconds: 300, emergence_threshold: 20, traffic_sample_limit: 1000, outcome_recovery_limit: 50, relationship_ids: [] },
           pain:             {
             consecutive_failure_threshold: 3, dampening_window_seconds: 300,
             minimum_baseline_signals: 5, dampening_multiplier: 2.0

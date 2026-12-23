@@ -12,7 +12,7 @@ module Legion
           VALID_VERDICTS = %w[support challenge abstain].freeze
           VALID_CHALLENGER_TYPES = %w[conflict llm].freeze
           VALID_OUTCOMES = %w[correct incorrect].freeze
-          VALID_CHALLENGE_STATES = %w[challenging challenged deferred].freeze
+          VALID_CHALLENGE_STATES = %w[challenging challenged deferred review_only].freeze
 
           def self.above_impact_threshold?(impact_score:, **)
             impact_score >= settings[:challenge][:impact_threshold]

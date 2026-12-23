@@ -3,6 +3,7 @@
 require 'legion/logging/helper'
 
 require 'legion/data/helper'
+require 'legion/transport/task/protocol'
 require 'legion/extensions/synapse/client'
 require 'legion/extensions/conditioner/client'
 require 'legion/extensions/transformer/client'
@@ -18,7 +19,9 @@ module Legion
           include Legion::Logging::Helper
           include Legion::Data::Helper
 
-          def evaluate_relationship(relationship_id:, payload:, **)
+          def evaluate_relationship(relationship_id:, payload:, original_args: {}, evaluation_key: nil, **)
+            return { wrapped: false } if relationship_id.nil?
+
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             synapse = Legion::Data::Model::Synapse::Synapse.first(relationship_id: relationship_id)
             log.debug { "evaluate_relationship relationship_id=#{relationship_id} wrapped=#{!synapse.nil?}" }
@@ -28,7 +31,11 @@ module Legion
               conditioner_client: Legion::Extensions::Conditioner::Client.new,
               transformer_client: Legion::Extensions::Transformer::Client.new
             )
-            evaluation = client.evaluate(synapse_id: synapse.id, payload: payload)
+            # Tasker evaluates conditions against results and exposes the prior
+            # function's input separately. Leave the pass-through result intact.
+            fields = { results: payload, args: payload, function_args: original_args }
+            input = payload.is_a?(Hash) ? payload.merge(fields) : fields
+            evaluation = client.evaluate(synapse_id: synapse.id, payload: payload, relationship_input: input, evaluation_key: evaluation_key)
             allowed = evaluation[:success] == true && evaluation[:passed] == true
             elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
             log.info("evaluate_relationship relationship_id=#{relationship_id} synapse_id=#{synapse.id} allowed=#{allowed} duration_ms=#{elapsed}")
@@ -68,24 +75,41 @@ module Legion
             return { recorded: 0 } unless data_connected?
 
             model = Legion::Data::Model::Synapse::SynapseSignal
-            recorded = 0
-            model.where(task_id: task_id, downstream_outcome: nil,
-                        target_runner_class: runner_class.to_s, target_function: function.to_s).all.each do |signal|
-              if outcome == :failed
-                result = Legion::Extensions::Synapse::Client.new.handle_pain(
-                  synapse_id: signal.synapse_id, task_id: task_id, signal_id: signal.id
-                )
-                recorded += 1 if result[:success] && !result[:duplicate]
-              else
-                recorded += record_success(signal: signal)
-              end
-            end
+            matches = model.where(task_id: task_id, downstream_outcome: nil, target_runner_class: runner_class.to_s, target_function: function.to_s)
+            recorded = matches.all.sum { |signal| apply_outcome(signal: signal, outcome: outcome) }
             elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
             if recorded.positive?
               log.info("record_outcome task_id=#{task_id} outcome=#{outcome} recorded=#{recorded} duration_ms=#{elapsed}")
             else
               log.debug { "record_outcome no matching unclaimed signals task_id=#{task_id} duration_ms=#{elapsed}" }
             end
+            { recorded: recorded }
+          end
+
+          # Event delivery is process-local. Recover only a final destination
+          # result whose persisted relationship, function and runner all match.
+          def recover_outcomes(limit:, **)
+            return { recorded: 0 } unless data_connected? && limit.positive?
+
+            statuses = Legion::Transport::Task::Protocol::STATUSES
+            tasks = Sequel[:tasks]
+            signals = Sequel[:synapse_signals]
+            routes = Sequel[:synapses]
+            pending = Legion::Data::Model::Synapse::SynapseSignal
+                      .join(:tasks, id: signals[:task_id])
+                      .join(:synapses, id: signals[:synapse_id])
+                      .join(:functions, id: tasks[:function_id])
+                      .join(:runners, id: Sequel[:functions][:runner_id])
+                      .where(signals[:downstream_outcome] => nil, tasks[:status] => statuses.values_at(:completed, :failed, :exception),
+                             routes[:relationship_id] => tasks[:relationship_id], routes[:target_function_id] => tasks[:function_id],
+                             signals[:target_runner_class] => Sequel[:runners][:namespace], signals[:target_function] => Sequel[:functions][:name])
+                      .select(signals[:id], signals[:synapse_id], signals[:task_id], signals[:success_credit_pending], tasks[:status].as(:target_status))
+                      .order(signals[:id]).limit(limit).all
+            recorded = pending.sum do |signal|
+              outcome = signal[:target_status] == statuses[:completed] ? :success : :failed
+              apply_outcome(signal: signal, outcome: outcome)
+            end
+            log.info("recover_outcomes recorded=#{recorded} matched=#{pending.size}") if recorded.positive?
             { recorded: recorded }
           end
 
@@ -100,6 +124,15 @@ module Legion
           end
 
           private
+
+          def apply_outcome(signal:, outcome:)
+            return record_success(signal: signal) if outcome == :success
+
+            result = Legion::Extensions::Synapse::Client.new.handle_pain(
+              synapse_id: signal.synapse_id, task_id: signal.task_id, signal_id: signal.id
+            )
+            result[:success] && !result[:duplicate] ? 1 : 0
+          end
 
           def record_success(signal:)
             # Only the outcome claim and its confidence credit are atomic; pain/revert

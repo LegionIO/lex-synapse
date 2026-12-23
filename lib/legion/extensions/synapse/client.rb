@@ -101,7 +101,14 @@ module Legion
             return { success: false, error: 'proposal not found' }
           end
 
-          proposal.update(status: status, reviewed_at: Time.now)
+          if proposal.challenge_state == 'review_only' && %w[auto_accepted applied].include?(status)
+            return { success: false, error: 'proposal requires a concrete change' }
+          end
+
+          changed = Legion::Data::Model::Synapse::SynapseProposal.where(id: proposal_id).exclude(status: 'applied')
+                                                                 .update(status: status, reviewed_at: Time.now)
+          return { success: false, error: 'proposal already applied' } if changed.zero?
+
           elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
           log.info("review_proposal proposal_id=#{proposal_id} status=#{status} duration_ms=#{elapsed}")
           { success: true, proposal_id: proposal_id, status: status }
