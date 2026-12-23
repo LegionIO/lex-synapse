@@ -26,6 +26,14 @@ RSpec.describe Legion::Extensions::Synapse::Integration do
     expect(Legion::Data::Model::Synapse::SynapseSignal.count).to be_zero
   end
 
+  it 'retains a legacy caller’s prepared results and arguments when the new metadata is omitted' do
+    rule = { all: [{ fact: 'results.label', operator: 'equal', value: 'ready' }] }
+    synapse.update(attention: Legion::JSON.dump(rule), transform: Legion::JSON.dump({ engine: 'jsonpath', template: '$.args' }))
+    payload = { results: { label: 'ready' }, args: { value: 7 } }
+    expect(described_class.evaluate_relationship(relationship_id: 123, payload: payload)).to include(allowed: true, result: { value: 7 })
+    expect(described_class.evaluate_relationship(relationship_id: 123, payload: payload, original_args: {})).to include(allowed: false)
+  end
+
   it 'evaluates real Tasker results and original arguments through the conditioner and transformer' do
     conditions = { all: [{ fact: 'results.label', operator: 'equal', value: 'warehouse' },
                          { fact: 'function_args.scheduled', operator: 'equal', value: true }] }

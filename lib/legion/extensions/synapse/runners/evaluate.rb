@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'digest/sha2'
 require 'legion/logging/helper'
 
 require 'legion/extensions/synapse/helpers/confidence'
@@ -159,7 +160,11 @@ module Legion
                        transform_success: transform[:success], latency_ms: elapsed, success_credit_pending: pending }
             if key
               decision = { mode: mode, passed: attention[:passed], transformed: transform[:transformed] == true }
-              decision[:result] = transform[:result] if decision[:transformed] && transform[:result] != payload
+              if decision[:transformed] && transform[:result] != payload
+                decision[:result] = transform[:result]
+              elsif transform[:success]
+                decision[:result_digest] = Digest::SHA256.hexdigest(Legion::JSON.dump(ordered_result(value: payload)))
+              end
               fields[:evaluation_key] = key
               fields[:evaluation_result] = Legion::JSON.dump(decision)
             end
@@ -180,10 +185,24 @@ module Legion
 
           def recorded_decision(signal:, payload:)
             decision = Legion::JSON.load(signal.evaluation_result)
+            if decision[:result_digest] && decision[:result_digest] != Digest::SHA256.hexdigest(Legion::JSON.dump(ordered_result(value: payload)))
+              raise ArgumentError, 'the accepted evaluation key belongs to a different result'
+            end
+
             log.debug { "evaluate replay synapse_id=#{signal.synapse_id} signal_id=#{signal.id} passed=#{decision[:passed]}" }
             { signal_id: signal.id, success: signal.transform_success, latency_ms: signal.latency_ms,
               passed: decision.fetch(:passed), mode: decision.fetch(:mode).to_sym,
               transformed: decision.fetch(:transformed), result: decision.fetch(:result, payload) }
+          end
+
+          # The standalone client has no host task model. Preserve the same
+          # order for object fields after a transport JSON round trip.
+          def ordered_result(value:)
+            case value
+            when Hash then value.sort_by { |key, _| key.to_s }.to_h { |key, field| [key, ordered_result(value: field)] }
+            when Array then value.map { |field| ordered_result(value: field) }
+            else value
+            end
           end
         end
       end

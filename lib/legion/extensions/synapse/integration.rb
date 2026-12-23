@@ -19,7 +19,7 @@ module Legion
           include Legion::Logging::Helper
           include Legion::Data::Helper
 
-          def evaluate_relationship(relationship_id:, payload:, original_args: {}, evaluation_key: nil, **)
+          def evaluate_relationship(relationship_id:, payload:, original_args: nil, evaluation_key: nil, **)
             return { wrapped: false } if relationship_id.nil?
 
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
@@ -33,8 +33,16 @@ module Legion
             )
             # Tasker evaluates conditions against results and exposes the prior
             # function's input separately. Leave the pass-through result intact.
-            fields = { results: payload, args: payload, function_args: original_args }
-            input = payload.is_a?(Hash) ? payload.merge(fields) : fields
+            fields = { results: payload, args: payload, function_args: original_args || {} }
+            # Before Tasker sent original_args, callers could already supply
+            # these three fields themselves. Preserve their prepared envelope.
+            input = if !payload.is_a?(Hash)
+                      fields
+                    elsif original_args.nil? && evaluation_key.nil?
+                      fields.merge(payload)
+                    else
+                      payload.merge(fields)
+                    end
             evaluation = client.evaluate(synapse_id: synapse.id, payload: payload, relationship_input: input, evaluation_key: evaluation_key)
             allowed = evaluation[:success] == true && evaluation[:passed] == true
             elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)

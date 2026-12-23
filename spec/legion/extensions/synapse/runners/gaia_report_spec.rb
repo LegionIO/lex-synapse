@@ -170,14 +170,16 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport do
       model.create(synapse_id: route.id, downstream_outcome: 'success', created_at: Time.now - 7200)
       model.create(synapse_id: route.id, passed_attention: false, transform_success: false)
       model.create(synapse_id: route.id, passed_attention: true, transform_success: false)
-      model.create(synapse_id: route.id, passed_attention: true, transform_success: true, task_id: 17)
+      model.create(synapse_id: route.id, task_id: 17, target_runner_class: 'Target', target_function: 'save', transform_success: true)
       model.create(synapse_id: route.id, task_id: 18, target_runner_class: 'Target', target_function: 'save', downstream_outcome: 'failed')
       review = Legion::Data::Model::Synapse::SynapseProposal.create(
         synapse_id: route.id, status: 'pending', trigger: 'proactive', proposal_type: 'route_change', challenge_state: 'review_only'
       )
       report = reporter.gaia_reflection
-      expect(report[:workflow_outcomes_1h]).to eq([{ synapse_id: route.id, runner: 'Target', function: 'save', signals: 4,
-                                                    outcomes: { filtered: 1, transform_failed: 1, pending: 1, failed: 1 } }])
+      expect(report[:workflow_outcomes_1h]).to contain_exactly(
+        { synapse_id: route.id, runner: 'Target', function: 'save', signals: 2, outcomes: { pending: 1, failed: 1 } },
+        { synapse_id: route.id, signals: 2, outcomes: { filtered: 1, transform_failed: 1 } }
+      )
       expect(report[:pending_reviews].first).to include(id: review.id, synapse_id: route.id, proposal_type: 'route_change')
       Legion::Settings.with_overlay(extensions: { synapse: { proposals: { routing_sample_limit: 1 } } }) do
         expect(reporter.gaia_reflection[:workflow_outcomes_1h].first[:outcomes]).to eq(failed: 1)
@@ -188,6 +190,20 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport do
     end
 
     let(:synapse) { make_synapse }
+
+    it 'never transfers outcome counts between different destinations on the same synapse' do
+      model = Legion::Data::Model::Synapse::SynapseSignal
+      model.create(synapse_id: synapse.id, task_id: 31, target_runner_class: 'Source', target_function: 'apply', downstream_outcome: 'success')
+      model.create(synapse_id: synapse.id, task_id: 32, target_runner_class: 'Other', target_function: 'apply', downstream_outcome: 'failed')
+      model.create(synapse_id: synapse.id, task_id: 33, target_runner_class: 'Other', target_function: 'retry')
+      model.create(synapse_id: synapse.id, downstream_outcome: 'failed')
+      expect(reporter.gaia_reflection[:workflow_outcomes_1h]).to contain_exactly(
+        { synapse_id: synapse.id, runner: 'Source', function: 'apply', signals: 1, outcomes: { success: 1 } },
+        { synapse_id: synapse.id, runner: 'Other', function: 'apply', signals: 1, outcomes: { failed: 1 } },
+        { synapse_id: synapse.id, runner: 'Other', function: 'retry', signals: 1, outcomes: { pending: 1 } },
+        { synapse_id: synapse.id, signals: 1, outcomes: { failed: 1 } }
+      )
+    end
 
     it 'returns success true' do
       result = reporter.gaia_reflection

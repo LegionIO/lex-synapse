@@ -18,6 +18,9 @@
 - Bound proactive proposals across the run. Keep diagnostic suggestions out of automatic application and leave previously applied proposals closed.
 - Preserve operator decisions made while a model review is in progress. Recover interrupted attempts after `challenge.review_timeout_seconds` and ignore replies belonging to superseded attempts.
 - Stop each review's evidence window when another change replaces or reverts its route. A task started during the correct window can still report its final outcome later.
+- Keep GAIA delivery counts separate by synapse, target runner and function. Unassigned evaluations cannot affect a named destination's report.
+- Preserve caller-supplied result and argument fields on the original two-keyword relationship evaluation interface.
+- Check the digest of an accepted pass-through result on replay so a different input cannot inherit the earlier verdict.
 
 ## [0.4.41] - 2026-12-18
 ### Added

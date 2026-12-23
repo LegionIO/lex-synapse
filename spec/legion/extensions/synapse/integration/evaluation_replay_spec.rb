@@ -50,6 +50,21 @@ RSpec.describe Legion::Extensions::Synapse::Integration, 'Tasker result replay' 
     expect(synapse.refresh.confidence).to eq(0.7)
   end
 
+  it 'cannot reuse an accepted pass-through decision for a different result' do
+    synapse.update(attention: Legion::JSON.dump({ all: [{ fact: 'results.value', operator: 'equal', value: 'keep' }] }))
+    expect(evaluate(key: key, value: 'keep')).to include(allowed: true)
+    expect { evaluate(key: key, value: 'drop') }.to raise_error(ArgumentError, /different result/)
+    expect(signals.count).to eq(1)
+    expect(synapse.refresh.confidence).to eq(0.7)
+  end
+
+  it 'accepts reordered object fields on replay and preserves the order of arrays' do
+    first = evaluate(key: key, value: [{ b: 2, a: 1 }, 42])
+    expect(evaluate(key: key, value: [{ a: 1, b: 2 }, 42])).to eq(first)
+    expect { evaluate(key: key, value: [42, { a: 1, b: 2 }]) }.to raise_error(ArgumentError, /different result/)
+    expect(signals.count).to eq(1)
+  end
+
   it 'returns the winning mapped result without repeating the transform' do
     synapse.update(transform: Legion::JSON.dump({ engine: 'jsonpath', template: '$.results.value' }))
     decision = evaluate(key: key, value: { result: 7 })

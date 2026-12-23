@@ -217,7 +217,9 @@ this extension migration while building Synapse against a connected Data store.
 It leaves unkeyed history intact. Each tracked child has a key derived from
 the parent task, relationship and result position. Repeated deliveries recover
 the original decision, including rejections. Only changed transformed results
-are copied to the decision receipt. A successful keyed decision earns confidence
+are copied to the decision receipt. For a pass-through, the receipt keeps a
+digest of the accepted result and refuses different content under the same key.
+A successful keyed decision earns confidence
 once the destination completes. Standalone evaluations and untracked polls keep
 their existing behavior.
 
@@ -271,7 +273,8 @@ Aggregates stats: confidence, status, 24h signal count, success rate, last mutat
 
 `gaia_summary(**)` returns aggregate health. `gaia_reflection(**)` adds recent mutation information,
 `workflow_outcomes_1h` and `pending_reviews`. These reflect the shared workflow catalog.
-Each route reports counts of confirmed successes and failures, pending work, evaluations
+Each synapse, target runner and function has its own counts. Signals without a destination
+stay in their own group. The report counts confirmed successes and failures, pending work, evaluations
 without an attached task, filter rejections and transform failures. The review entries
 identify the synapse, proposal, trigger and review state. A human's preferences come
 from their separate, scoped feedback.

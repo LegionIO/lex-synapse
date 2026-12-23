@@ -97,11 +97,10 @@ module Legion
             signals = Legion::Data::Model::Synapse::SynapseSignal.where { created_at >= cutoff }.reverse_order(:id).limit(limit)
                                                                  .select(:synapse_id, :task_id, :passed_attention, :transform_success,
                                                                          :downstream_outcome, :target_runner_class, :target_function)
-            signals.all.group_by(&:synapse_id).map do |id, rows|
+            targets = signals.all.group_by { |row| [row.synapse_id, row.target_runner_class, row.target_function] }
+            targets.map do |(id, runner, function), rows|
               counts = rows.map { |row| outcome_kind(row: row) }.tally
-              target = rows.find(&:target_runner_class)
-              { synapse_id: id, runner: target&.target_runner_class, function: target&.target_function,
-                signals: rows.size, outcomes: counts }.compact
+              { synapse_id: id, runner: runner, function: function, signals: rows.size, outcomes: counts }.compact
             end
           end
 
