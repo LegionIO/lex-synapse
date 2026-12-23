@@ -68,6 +68,7 @@ module Legion
               Legion::Data::Model::Synapse::SynapseMutation.create(
                 synapse_id:    synapse.id,
                 version:       revert_version,
+                created_at:    Time.now,
                 mutation_type: 'confidence_changed',
                 before_state:  Legion::JSON.dump(current_state),
                 after_state:   Legion::JSON.dump(restored_state),

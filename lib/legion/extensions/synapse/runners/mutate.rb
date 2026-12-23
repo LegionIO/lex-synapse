@@ -43,6 +43,7 @@ module Legion
               Legion::Data::Model::Synapse::SynapseMutation.create(
                 synapse_id:    synapse.id,
                 version:       new_version,
+                created_at:    Time.now,
                 mutation_type: mutation_type,
                 before_state:  Legion::JSON.dump(before_state),
                 after_state:   Legion::JSON.dump(after_state),

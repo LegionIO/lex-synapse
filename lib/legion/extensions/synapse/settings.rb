@@ -56,7 +56,7 @@ module Legion
             outcome_observation_window: 50, outcome_success_threshold: 0.7, challenger_history_limit: 20,
             auto_accept_threshold: 0.85, auto_reject_threshold: 0.15,
             llm_engine_options: { temperature: 0.2, max_tokens: 512 }, reasoning_limit: 200,
-            review_max_attempts: 3, review_retry_seconds: 300, review_max_retry_seconds: 3600,
+            review_max_attempts: 3, review_retry_seconds: 300, review_max_retry_seconds: 3600, review_timeout_seconds: 300,
             challenger_starting_confidence: 0.5, challenger_correct_adjustment: 0.05, challenger_incorrect_adjustment: -0.08
           }
         }

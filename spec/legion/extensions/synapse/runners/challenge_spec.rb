@@ -237,6 +237,44 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
   end
 
   describe '#apply_proposal' do
+    it 'credits only the proposal whose route was active for the observed input' do
+      settings_default[:outcome_observation_window] = 1
+      later = Legion::Data::Model::Synapse::SynapseProposal.create(
+        synapse_id: synapse.id, proposal_type: 'transform_mutation', trigger: 'reactive', output: '{"template":"second"}'
+      )
+      [proposal, later].each do |candidate|
+        candidate.update(status: 'approved')
+        Legion::Data::Model::Synapse::SynapseChallenge.create(proposal_id: candidate.id, challenger_type: 'llm', verdict: 'support')
+        expect(runner.apply_proposal(proposal_id: candidate.id)).to include(success: true)
+      end
+      Legion::Data::Model::Synapse::SynapseSignal.create(
+        synapse_id: synapse.id, created_at: Time.now, passed_attention: true, transform_success: true
+      )
+
+      expect(runner.run_challenge_cycle).to include(resolved: 1)
+      expect(runner.challenges(proposal_id: proposal.id).first.outcome).to be_nil
+      expect(runner.challenges(proposal_id: later.id).first.outcome).to eq('correct')
+    end
+
+    it 'counts late completion of earlier work and excludes new work after a rollback' do
+      settings_default[:outcome_observation_window] = 1
+      synapse.update(relationship_id: 12)
+      proposal.update(status: 'approved')
+      Legion::Data::Model::Synapse::SynapseChallenge.create(proposal_id: proposal.id, challenger_type: 'llm', verdict: 'support')
+      expect(runner.apply_proposal(proposal_id: proposal.id)).to include(success: true)
+      signal = Legion::Data::Model::Synapse::SynapseSignal.create(
+        synapse_id: synapse.id, task_id: 55, passed_attention: true, transform_success: true, created_at: Time.now
+      )
+      expect(runner.revert(synapse_id: synapse.id)).to include(success: true)
+      Legion::Data::Model::Synapse::SynapseSignal.create(
+        synapse_id: synapse.id, task_id: 56, downstream_outcome: 'failed', created_at: Time.now
+      )
+      expect(runner.run_challenge_cycle).to include(resolved: 0)
+      signal.update(downstream_outcome: 'success')
+      expect(runner.run_challenge_cycle).to include(resolved: 1)
+      expect(runner.challenges(proposal_id: proposal.id).first.outcome).to eq('correct')
+    end
+
     it 'rolls back the proposal claim and live state if history cannot be written' do
       proposal.update(status: 'approved')
       allow(Legion::Data::Model::Synapse::SynapseMutation).to receive(:create).and_raise(Sequel::Error, 'history unavailable')
@@ -516,6 +554,75 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
       allow(transformer).to receive(:transform).and_raise(StandardError, 'review unavailable')
       expect(runner.challenge_proposal(proposal_id: proposal.id, transformer_client: transformer)).to include(deferred: true)
       expect(proposal.refresh.challenge_state).to eq('deferred')
+      expect(synapse.refresh.transform).to be_nil
+    end
+
+    it 'preserves a human rejection that arrives while the reviewer is running' do
+      allow(transformer).to receive(:transform) do
+        expect(proposal.db.in_transaction?).to be(false)
+        expect(runner.review_proposal(proposal_id: proposal.id, status: 'rejected')).to include(success: true)
+        { success: true, result: { verdict: 'support' } }
+      end
+      proposal
+      expect(runner.run_challenge_cycle(transformer_client: transformer)).to include(applied: 0)
+      expect(proposal.refresh.status).to eq('rejected')
+      expect(proposal.challenge_state).to be_nil
+      expect(proposal.next_review_at).to be_nil
+      expect(runner.challenges(proposal_id: proposal.id)).to be_empty
+      expect(synapse.refresh.transform).to be_nil
+    end
+
+    it 'preserves a manual approval when a superseded reviewer returns an incomplete answer' do
+      allow(transformer).to receive(:transform) do
+        runner.review_proposal(proposal_id: proposal.id, status: 'approved')
+        { success: false }
+      end
+      result = runner.challenge_proposal(proposal_id: proposal.id, transformer_client: transformer)
+      expect(result).to include(success: false, reason: :superseded)
+      expect(proposal.refresh.status).to eq('approved')
+      expect(runner.challenges(proposal_id: proposal.id)).to be_empty
+    end
+
+    it 'recovers a stale claim on restart and propagates the original programming error' do
+      allow(transformer).to receive(:transform).and_raise(NoMethodError, 'interrupted')
+      expect { runner.challenge_proposal(proposal_id: proposal.id, transformer_client: transformer) }.to raise_error(NoMethodError, 'interrupted')
+      expect(proposal.refresh.next_review_at).to be > Time.now
+      expect(runner.pending_challenges).to be_empty
+      proposal.update(next_review_at: Time.now - 1)
+      allow(transformer).to receive(:transform).and_return(success: true, result: { verdict: 'support' })
+      resumed = Legion::Extensions::Synapse::Client.new(transformer_client: transformer)
+      expect(resumed.run_challenge_cycle).to include(applied: 1)
+      expect(resumed.run_challenge_cycle).to include(applied: 0)
+      expect(proposal.refresh.status).to eq('applied')
+      expect(proposal.next_review_at).to be_nil
+    end
+
+    it 'discards a stale reply when a new attempt has already finished' do
+      replacement = double('replacement', transform: { success: true, result: { verdict: 'challenge' } })
+      allow(transformer).to receive(:transform) do
+        proposal.update(next_review_at: Time.now - 1)
+        runner.challenge_proposal(proposal_id: proposal.id, transformer_client: replacement)
+        { success: true, result: { verdict: 'support' } }
+      end
+      result = runner.challenge_proposal(proposal_id: proposal.id, transformer_client: transformer)
+      expect(result).to include(success: false, reason: :superseded)
+      verdicts = runner.challenges(proposal_id: proposal.id).map { |review| [review.challenger_type, review.verdict] }
+      expect(verdicts).to contain_exactly(%w[llm challenge], %w[conflict support])
+      expect(proposal.refresh.status).to eq('pending')
+      expect(proposal.challenge_state).to eq('challenged')
+    end
+
+    it 'recovers an interrupted legacy claim after the configured timeout and expires a final interruption' do
+      settings_default.merge!(review_timeout_seconds: 10, review_max_attempts: 1)
+      proposal.update(challenge_state: 'challenging', created_at: Time.now - 20)
+      expect(runner.pending_challenges.map(&:id)).to eq([proposal.id])
+      allow(transformer).to receive(:transform).and_raise(NoMethodError, 'interrupted')
+      expect { runner.challenge_proposal(proposal_id: proposal.id, transformer_client: transformer) }.to raise_error(NoMethodError)
+      expect(proposal.refresh.next_review_at - Time.now).to be_between(8, 11)
+      proposal.update(next_review_at: Time.now - 1)
+      expect(runner.challenge_proposal(proposal_id: proposal.id, transformer_client: transformer)).to include(expired: true)
+      expect(transformer).to have_received(:transform).once
+      expect(proposal.refresh.status).to eq('expired')
       expect(synapse.refresh.transform).to be_nil
     end
 

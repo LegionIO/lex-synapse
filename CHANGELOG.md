@@ -16,6 +16,8 @@
 - Award confidence for a keyed Tasker decision only when its destination completes. A retry cannot duplicate the signal, outcome or reward. Unkeyed callers keep the existing scoring contract.
 - Grade reviewers once against fresh outcomes after their change. Exclude pending deliveries and clean filter rejections from failure evidence.
 - Bound proactive proposals across the run. Keep diagnostic suggestions out of automatic application and leave previously applied proposals closed.
+- Preserve operator decisions made while a model review is in progress. Recover interrupted attempts after `challenge.review_timeout_seconds` and ignore replies belonging to superseded attempts.
+- Stop each review's evidence window when another change replaces or reverts its route. A task started during the correct window can still report its final outcome later.
 
 ## [0.4.41] - 2026-12-18
 ### Added

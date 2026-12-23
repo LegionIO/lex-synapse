@@ -185,6 +185,7 @@ to 60. `proposals.proactive_interval` defaults to 300. The reporting windows for
 | `challenge.minimum_baseline_throughput`, `challenge.maximum_throughput_factor`, `challenge.confidence_impact_scale` | 1, 2, 0.1 | Set the denominator floor and cap for observed impact, and the scale for estimated confidence impact. |
 | `challenge.outcome_observation_window`, `challenge.outcome_success_threshold` | 50, 0.7 | Grade each review once on fresh evidence following application. A zero window suspends grading. |
 | `challenge.challenger_history_limit`, `challenge.reasoning_limit` | 20, 200 | Limit the number of resolved reviews used to estimate trust and the characters retained from reviewer explanations. Zero history uses the starting confidence. |
+| `challenge.review_timeout_seconds` | 300 | Time before another worker can reclaim an interrupted model review. Positive seconds. |
 | `blast_radius.multipliers` | `low` 1, `med` 1.5, `high` 2, `critical` 3, `unknown` 1 | Scale proposal impact. HIGH and CRITICAL still require review even with a zero multiplier. |
 | `knowledge.promotion_confidence_threshold`, `knowledge.stability_hours`, `knowledge.publish` | 0.9, 24, true | Require sufficient confidence and an unchanged active route for this long. Set `knowledge.publish` to false to preview entries by default. |
 | `knowledge.seed_confidence_threshold`, `knowledge.query`, `knowledge.retrieval_limit` | 0.7, `synapse routing patterns`, 100 | Apply the same threshold to the Apollo query and returned patterns. Zero limit skips remote retrieval. |
@@ -388,6 +389,11 @@ LLM tool discovery.
 
 ### Required proposal review
 
+Synapse records each review attempt and its recovery time before calling the
+provider. Other workers can retry a stalled attempt after the timeout, subject
+to the configured attempt limit. A late reply cannot replace a newer verdict
+or an operator decision. No database transaction spans the model call.
+
 The challenge cycle automatically applies auto-accepted proposals. HIGH/CRITICAL blast radius or impact at/above the configured threshold requires a completed LLM review before automatic acceptance/application. Missing reviewers, errors, malformed responses, and abstentions leave the proposal pending with `challenge_state: deferred`; the cycle reports a `deferred` count. The scheduled actor constructs a transformer client and requests a JSON verdict; standalone clients use their injected reviewer. New proposals have priority over due retries. Incomplete or unavailable reviews use persisted exponential backoff (300 seconds initially, capped at 3600) and expire after three attempts. Configure `review_retry_seconds`, `review_max_retry_seconds`, and `review_max_attempts` under `extensions.synapse.challenge`. Explicit operator approval can still reopen an expired proposal. Lower-impact proposals retain conflict-based automatic decisions. Explicit operator approval remains a separate application path.
 
 ### Idle decay timing
@@ -408,7 +414,9 @@ from transform attempts. Clean filter rejections do not count as failed
 transforms. Diagnostic suggestions have `challenge_state: review_only` and
 remain visible for investigation. They cannot be installed as templates or
 routing strategies. A review of an applied change waits for the first complete
-window of new evidence. A linked delivery requires a final task outcome.
+window of new evidence. A later mutation or reversion closes that window.
+An earlier task can finish after the route changes and still count for the
+version that evaluated it. A linked delivery requires a final task outcome.
 Standalone routes can still use measured transformation results.
 
 By default, scheduled crystallization samples the latest 1000 completed child tasks through `Legion::Data::Model::Task` and groups their parent/child function IDs. At least 20 sampled edges are required for an observing emergent synapse. Failed or pending children do not count. Existing function pairs are skipped on later cycles. Standalone callers can supply `signal_pairs:` explicitly. An empty array disables collection for that call.

@@ -105,8 +105,10 @@ module Legion
             return { success: false, error: 'proposal requires a concrete change' }
           end
 
-          changed = Legion::Data::Model::Synapse::SynapseProposal.where(id: proposal_id).exclude(status: 'applied')
-                                                                 .update(status: status, reviewed_at: Time.now)
+          fields = { status: status, reviewed_at: Time.now }
+          fields[:next_review_at] = nil
+          fields[:challenge_state] = nil if proposal.challenge_state == 'challenging'
+          changed = Legion::Data::Model::Synapse::SynapseProposal.where(id: proposal_id).exclude(status: 'applied').update(fields)
           return { success: false, error: 'proposal already applied' } if changed.zero?
 
           elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)

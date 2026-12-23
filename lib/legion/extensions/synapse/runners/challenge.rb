@@ -22,13 +22,11 @@ module Legion
           include Legion::Logging::Helper
           include Legion::Extensions::Synapse::Runners::BlastRadius
 
-          def pending_challenges(**)
-            pending = Legion::Data::Model::Synapse::SynapseProposal.where(status: 'pending')
-                                                                   .where(Sequel.|({ challenge_state: nil }, { challenge_state: 'deferred' }))
-                                                                   .where(Sequel.|({ next_review_at: nil }, Sequel[:next_review_at] <= Time.now))
-                                                                   .order(Sequel.case({ { challenge_state: nil } => 0 }, 1), Sequel.asc(:id)).all
-            log.debug { "pending_challenges due=#{pending.size}" }
-            pending
+          def pending_challenges(limit: nil, **)
+            pending = due_reviews(now: Time.now).order(Sequel.case({ { challenge_state: nil } => 0 }, 1), Sequel.asc(:id))
+            rows = limit ? pending.limit(limit).all : pending.all
+            log.debug { "pending_challenges due=#{rows.size}" }
+            rows
           end
 
           def challenge_proposal(proposal_id:, transformer_client: nil, **)
@@ -44,7 +42,7 @@ module Legion
               return { success: false, error: 'proposal not found' }
             end
 
-            challengeable = proposal.status == 'pending' && [nil, 'deferred'].include?(proposal.challenge_state)
+            challengeable = proposal.status == 'pending' && [nil, 'deferred', 'challenging'].include?(proposal.challenge_state)
             log.debug { "challenge_proposal proposal_id=#{proposal_id} eligible=#{challengeable} status=#{proposal.status}" }
             return { success: false, error: 'proposal not challengeable' } unless challengeable
 
@@ -59,27 +57,20 @@ module Legion
               return { success: false, deferred: true, proposal_id: proposal.id, reason: :review_backoff }
             end
 
-            impact, confidence_impact = proposal_impact(proposal: proposal, synapse: synapse)
-            claimed = Legion::Data::Model::Synapse::SynapseProposal.where(id: proposal.id, status: 'pending',
-                                                                          challenge_state: proposal.challenge_state,
-                                                                          review_attempts: proposal.review_attempts).update(challenge_state: 'challenging')
-            return { success: false, error: 'proposal already claimed' } if claimed.zero?
-
-            proposal.refresh
-            proposal.update(impact_score: impact, estimated_confidence_impact: confidence_impact)
-
-            log.debug { "challenge_proposal proposal_id=#{proposal_id} impact=#{impact} blast_radius=#{synapse.blast_radius}" }
-            if review_required?(impact: impact, synapse: synapse)
-              return defer_review(proposal: proposal, reason: :reviewer_unavailable) unless transformer_client
-
-              review = llm_challenge(proposal, synapse, transformer_client)
-              return defer_review(proposal: proposal, reason: :review_incomplete) if review.verdict == 'abstain'
+            if proposal.challenge_state == 'challenging' && proposal.review_attempts >= settings[:challenge][:review_max_attempts]
+              return defer_review(proposal: proposal, reason: :review_interrupted)
             end
 
-            conflict_check(proposal)
-            result = aggregate_challenges(proposal)
+            impact, confidence_impact = proposal_impact(proposal: proposal, synapse: synapse)
+            return { success: false, error: 'proposal already claimed' } unless claim_review(proposal: proposal, impact: impact, scale: confidence_impact)
+
+            log.debug { "challenge_proposal proposal_id=#{proposal_id} impact=#{impact} blast_radius=#{synapse.blast_radius}" }
+            required = review_required?(impact: impact, synapse: synapse)
+            review = llm_challenge(proposal, synapse, transformer_client) if required && transformer_client
+            result = finish_review(proposal: proposal, required: required, review: review)
             elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
-            log.info("challenge_proposal proposal_id=#{proposal_id} decision=#{result[:decision]} score=#{result[:challenge_score]} duration_ms=#{elapsed}")
+            log.info("challenge_proposal proposal_id=#{proposal_id} decision=#{result[:decision] || result[:reason]} " \
+                     "score=#{result[:challenge_score]} duration_ms=#{elapsed}")
             result
           end
 
@@ -159,9 +150,10 @@ module Legion
 
             challenged = 0
             deferred = 0
-            pending_challenges.first(max).each do |proposal|
+            pending_challenges(limit: max).each do |proposal|
               result = challenge_proposal(proposal_id: proposal.id, transformer_client: transformer_client)
-              result[:deferred] ? deferred += 1 : challenged += 1
+              deferred += 1 if result[:deferred]
+              challenged += 1 if result[:success] && !result[:skipped]
             end
 
             applied = 0
@@ -188,6 +180,54 @@ module Legion
 
           private
 
+          def due_reviews(now:)
+            # Older interrupted claims have no deadline. Allow one full review
+            # interval before recovering them.
+            timeout = settings[:challenge][:review_timeout_seconds]
+            unless timeout.is_a?(Numeric) && timeout.real? && timeout.finite? && timeout.positive?
+              raise ArgumentError,
+                    'review_timeout_seconds must be positive'
+            end
+
+            due = Sequel.|({ next_review_at: nil }, Sequel[:next_review_at] <= now)
+            available = Sequel.|({ challenge_state: nil }, { challenge_state: 'deferred' })
+            interrupted = Sequel.&({ challenge_state: 'challenging' },
+                                   Sequel.|(Sequel.~(next_review_at: nil), Sequel[:created_at] < now - timeout))
+            Legion::Data::Model::Synapse::SynapseProposal.where(status: 'pending').where(due).where(Sequel.|(available, interrupted))
+          end
+
+          def claim_review(proposal:, impact:, scale:)
+            attempt = proposal.review_attempts + 1
+            now = Time.now
+            pending = due_reviews(now: now).where(id: proposal.id, challenge_state: proposal.challenge_state, review_attempts: proposal.review_attempts)
+            deadline = now + settings[:challenge][:review_timeout_seconds]
+            changed = pending.update(challenge_state: 'challenging', review_attempts: attempt, next_review_at: deadline,
+                                     impact_score: impact, estimated_confidence_impact: scale)
+            return false if changed.zero?
+
+            proposal.refresh
+            proposal.status == 'pending' && proposal.challenge_state == 'challenging' && proposal.review_attempts == attempt
+          end
+
+          def finish_review(proposal:, required:, review:)
+            # The provider has returned. Claim this exact attempt before saving
+            # any votes so an operator decision or newer attempt always wins.
+            proposal.db.transaction do
+              owner = Legion::Data::Model::Synapse::SynapseProposal.where(id: proposal.id, status: 'pending', challenge_state: 'challenging',
+                                                                          review_attempts: proposal.review_attempts)
+              next { success: false, reason: :superseded, proposal_id: proposal.id } if owner.update(next_review_at: nil).zero?
+
+              if required
+                next defer_review(proposal: proposal, reason: :reviewer_unavailable) unless review
+
+                review.save
+                next defer_review(proposal: proposal, reason: :review_incomplete) if review.verdict == 'abstain'
+              end
+              conflict_check(proposal)
+              aggregate_challenges(proposal)
+            end
+          end
+
           def resolve_ready_challenges
             pending = Legion::Data::Model::Synapse::SynapseChallenge.where(outcome: nil).exclude(verdict: 'abstain').select(:proposal_id)
             applied = Legion::Data::Model::Synapse::SynapseProposal.where(status: 'applied', id: pending)
@@ -202,13 +242,18 @@ module Legion
             cutoff = Legion::Data::Model::Synapse::SynapseProposal.where(id: proposal.id)
                                                                   .select(Sequel.function(:coalesce, :reviewed_at, :created_at))
             signals = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: proposal.synapse_id).where { created_at >= cutoff }
+            # A replacement or reversion ends this proposal's observation
+            # window. Its pending deliveries may still finish later.
+            replacement = Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: proposal.synapse_id)
+                                                                       .where { created_at > cutoff }.min(:created_at)
+            signals = signals.where { created_at < replacement } if replacement
             # A filter rejection has no transform verdict. A dispatched task
             # must finish before it can earn credit for a routing decision.
             completed = { downstream_outcome: Legion::Extensions::Synapse::Helpers::Confidence::VALID_OUTCOMES }
             evaluated = { passed_attention: true, task_id: nil }
             evaluated[:transform_success] = false if proposal.synapse.relationship_id
-            signals.where(Sequel.|(completed,
-                                   evaluated)).order(:id).limit(window).select_map(%i[downstream_outcome transform_success]).map do |outcome, success|
+            evidence = signals.where(Sequel.|(completed, evaluated)).order(:id).limit(window)
+            evidence.select_map(%i[downstream_outcome transform_success]).map do |outcome, success|
               outcome.nil? ? success : outcome == 'success'
             end
           end
@@ -228,7 +273,7 @@ module Legion
           def apply_mutation(proposal:, mutation:)
             proposal.db.transaction do
               claimed = Legion::Data::Model::Synapse::SynapseProposal.where(id: proposal.id, status: proposal.status)
-                                                                     .update(status: 'applied', reviewed_at: Time.now)
+                                                                     .update(status: 'applied')
               next { success: false, error: 'proposal already claimed' } if claimed.zero?
 
               result = Legion::Extensions::Synapse::Runners::Mutate.mutate(
@@ -237,6 +282,7 @@ module Legion
               )
               raise Sequel::Error, result[:error] unless result[:success]
 
+              Legion::Data::Model::Synapse::SynapseProposal.where(id: proposal.id).update(reviewed_at: Time.now)
               result.merge(proposal_id: proposal.id, status: 'applied', decision: 'applied')
             end
           end
@@ -247,13 +293,18 @@ module Legion
           end
 
           def defer_review(proposal:, reason:)
-            attempts = proposal.review_attempts + 1
+            attempts = proposal.challenge_state == 'challenging' ? proposal.review_attempts : proposal.review_attempts + 1
             expired = attempts >= settings[:challenge][:review_max_attempts]
             delay = [settings[:challenge][:review_retry_seconds] * (2**(attempts - 1)), settings[:challenge][:review_max_retry_seconds]].min
-            proposal.update(status: expired ? 'expired' : 'pending', challenge_state: 'deferred', challenge_score: nil,
-                            review_attempts: attempts, next_review_at: expired ? nil : Time.now + delay)
+            due = expired ? nil : Time.now + delay
+            owner = Legion::Data::Model::Synapse::SynapseProposal.where(id: proposal.id, status: proposal.status, challenge_state: proposal.challenge_state,
+                                                                        review_attempts: proposal.review_attempts)
+            changed = owner.update(status: expired ? 'expired' : 'pending', challenge_state: 'deferred', challenge_score: nil,
+                                   review_attempts: attempts, next_review_at: due)
+            return { success: false, reason: :superseded, proposal_id: proposal.id } if changed.zero?
+
             log.warn("challenge_proposal proposal_id=#{proposal.id} decision=#{expired ? :expired : :deferred} " \
-                     "reason=#{reason} attempts=#{attempts} next_review_at=#{proposal.next_review_at}")
+                     "reason=#{reason} attempts=#{attempts} next_review_at=#{due}")
             { success: false, deferred: !expired, expired: expired, proposal_id: proposal.id,
               decision: expired ? 'expired' : 'deferred', reason: reason }
           end
@@ -308,7 +359,7 @@ module Legion
             elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
             log.debug { "challenge review proposal_id=#{proposal.id} verdict=#{verdict} duration_ms=#{elapsed}" }
             llm_confidence = rolling_llm_confidence
-            Legion::Data::Model::Synapse::SynapseChallenge.create(
+            Legion::Data::Model::Synapse::SynapseChallenge.new(
               proposal_id: proposal.id, challenger_type: 'llm',
               verdict: verdict, reasoning: reasoning,
               challenger_confidence: llm_confidence
@@ -317,7 +368,7 @@ module Legion
             raise if e.is_a?(NameError) || e.is_a?(ArgumentError) || e.is_a?(TypeError) || e.is_a?(Sequel::Error)
 
             handle_exception(e, level: :warn, operation: :challenge_llm, proposal_id: proposal.id)
-            Legion::Data::Model::Synapse::SynapseChallenge.create(
+            Legion::Data::Model::Synapse::SynapseChallenge.new(
               proposal_id: proposal.id, challenger_type: 'llm',
               verdict: 'abstain', reasoning: "LLM error: #{e.message}",
               challenger_confidence: settings[:challenge][:challenger_starting_confidence]
