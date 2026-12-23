@@ -1,0 +1,268 @@
+# frozen_string_literal: true
+
+require 'legion/data/helper'
+require 'legion/data/model'
+require 'legion/json/helper'
+require 'legion/logging/helper'
+require 'legion/settings/helper'
+require 'legion/extensions/synapse/helpers/relationship_wrapper'
+
+module Legion
+  module Extensions
+    module Synapse
+      module Helpers
+        # Review a delivery from the registered Executive workflow. Business
+        # payloads, names of people and model responses are never query inputs.
+        class WorkflowReview
+          include Legion::Data::Helper
+          include Legion::JSON::Helper
+          include Legion::Logging::Helper
+          include Legion::Settings::Helper
+
+          def initialize(**)
+            @policy = settings[:workflow_review]
+            @now = Time.now
+          end
+
+          def ready?(synapse:, payload:, review_task:, evaluation_key:, **)
+            return false unless payload == { status: 'ready' } && review_task.is_a?(Hash) && review_task.key?(:tenant_id)
+            return false unless valid_tenant?(tenant_id: review_task[:tenant_id])
+            return false unless available? && synapse.id == review_route_id
+
+            parent_id = review_task[:parent_id]
+            return false unless parent_id.is_a?(Integer) && parent_id.positive?
+            return false unless evaluation_key == "task:#{parent_id}:relationship:#{synapse.relationship_id}:child:0"
+
+            source = Legion::Data::Model::Task.where(id: parent_id, function_id: synapse.source_function_id, tenant_id: review_task[:tenant_id],
+                                                     status: 'task.completed', cancelled_at: nil)
+            ready_receipt?(value: source.get(:results))
+          end
+
+          def review(status:, task_id:, parent_id:, master_id:, **context)
+            skipped = { success: false, status: 'task.skipped', reason: :unverified_review }
+            return skipped unless status == 'ready' && task_id.is_a?(Integer) && parent_id.is_a?(Integer)
+            return skipped unless available?
+
+            row = review_deliveries.where(Sequel[:tasks][:id] => task_id, Sequel[:tasks][:status] => %w[task.queued task.running],
+                                          Sequel[:synapse_signals][:downstream_outcome] => nil).first
+            return skipped unless row && valid_key?(row: row) && ready_receipt?(value: row[:source_receipt])
+            return skipped unless parent_id == row[:parent_id] && master_id == row[:master_id]
+            return skipped if context.key?(:tenant_id) && context[:tenant_id] != row[:tenant_id]
+
+            result = summarize(tenant_id: row[:tenant_id], review_task_id: task_id)
+            log.info("review_workflow task_id=#{task_id} measured=#{result[:measured]} checks=#{result[:checks].size} " \
+                     "recoveries=#{result[:recoveries].size}")
+            result
+          end
+
+          def history(tenant_id:, limit:, since:, **)
+            raise ArgumentError, 'workflow review tenant_id must be a string or nil' unless valid_tenant?(tenant_id: tenant_id)
+
+            empty = { success: true, checks: [], recoveries: [] }
+            return empty.merge(success: false, reason: :unavailable) unless available?
+            return empty unless review_route_id
+
+            limit ||= @policy[:max_checks]
+            since ||= @now - @policy[:window_seconds]
+            raise ArgumentError, 'workflow review limit must be positive' unless limit.is_a?(Integer) && limit.positive?
+            raise ArgumentError, 'workflow review cutoff must be a Time' unless since.is_a?(Time)
+
+            row = completed_reviews.where(Sequel[:tasks][:tenant_id] => tenant_id).first
+            return empty unless row
+
+            verified = verified_report(row: row)
+            %i[checks recoveries].each do |key|
+              recent = verified.fetch(key).select { |entry| entry[:latest_at] >= since.to_i }
+              empty[key] = recent.first(limit).map { |entry| with_review_ids(entry: entry, tenant_id: tenant_id) }
+            end
+            empty
+          end
+
+          def available?(**)
+            return false unless @policy[:enabled] == true
+            return false unless (%w[task relationship function runner extension] - Array(Legion::Data::Models.loaded_models)).empty?
+            return false unless data_connected?
+
+            %i[history_limit window_seconds min_failures max_checks citation_limit].each do |key|
+              value = @policy[key]
+              raise ArgumentError, "workflow_review.#{key} must be a positive integer" unless value.is_a?(Integer) && value.positive?
+            end
+            raise ArgumentError, 'workflow_review.min_failures exceeds history_limit' if @policy[:min_failures] > @policy[:history_limit]
+
+            true
+          end
+
+          def review_route_id(**)
+            return @review_route_id if defined?(@review_route_id)
+
+            wrapper = Legion::Extensions::Synapse::Helpers::RelationshipWrapper
+            ids = Legion::Data::Model::Relationship.where(name: wrapper::REVIEW_NAME, relationship_type: wrapper::REVIEW_TYPE, active: true)
+                                                   .limit(2).select_map(:id)
+            @review_route_id = wrapper.status(relationship_id: ids.first)[:synapse_id] if ids.one?
+          end
+
+          def completed_reviews(**)
+            tasks = Sequel[:tasks]
+            signals = Sequel[:synapse_signals]
+            review_deliveries.where(tasks[:status] => 'task.completed', signals[:downstream_outcome] => 'success')
+                             .exclude(tasks[:results] => nil).select_append(tasks[:results]).reverse_order(signals[:id])
+          end
+
+          def verified_report(row:, through_signal_id: nil, **)
+            empty = { checks: [], recoveries: [] }
+            return empty unless valid_key?(row: row) && ready_receipt?(value: row[:source_receipt])
+
+            reported = json_load(row.fetch(:results))
+            return empty unless reported.is_a?(Hash) && reported[:success] == true && reported[:measured] == true
+
+            actual = summarize(tenant_id: row[:tenant_id], review_task_id: row[:task_id], through_signal_id: through_signal_id)
+            empty.each_key do |kind|
+              next unless reported[kind].is_a?(Array)
+
+              empty[kind] = actual[kind] & reported[kind].first(@policy[:max_checks])
+            end
+            empty
+          rescue Legion::JSON::ParseError => e
+            handle_exception(e, level: :warn, operation: :read_workflow_review, task_id: row[:task_id])
+            empty
+          end
+
+          def observations(tenant_id:, **)
+            tasks = Sequel[:tasks]
+            signals = Sequel[:synapse_signals]
+            wrapper = Legion::Extensions::Synapse::Helpers::RelationshipWrapper
+            success = { tasks[:status] => 'task.completed', signals[:downstream_outcome] => 'success' }
+            failure = { tasks[:status] => %w[task.failed task.exception], signals[:downstream_outcome] => 'failed' }
+            changed = Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: signals[:synapse_id])
+                                                                   .where(Sequel[:synapse_mutations][:created_at] >= signals[:created_at])
+            deliveries.where(tasks[:tenant_id] => tenant_id).where(Sequel.|(success, failure))
+                      .exclude(changed.exists)
+                      .exclude(Sequel[:relationships][:relationship_type] => wrapper::REVIEW_TYPE)
+                      .exclude(signals[:target_runner_class] => wrapper::REVIEW_TARGET, signals[:target_function] => wrapper::REVIEW_FUNCTION)
+                      .exclude(Sequel[:source][:namespace] => wrapper::REVIEW_TARGET, Sequel[:source][:name] => wrapper::REVIEW_FUNCTION)
+          end
+
+          def valid_key?(row:, **)
+            key = row[:evaluation_key]
+            prefix = "task:#{row[:parent_id]}:relationship:#{row[:relationship_id]}:child:"
+            return key == "#{prefix}0" if row[:synapse_id] == review_route_id
+
+            key.is_a?(String) && key.start_with?(prefix) && key.delete_prefix(prefix).match?(/\A\d+\z/)
+          end
+
+          # Sliding a bounded history window past the start of a streak must
+          # not produce a second prediction without an intervening recovery.
+          def prior_review(entry:, tenant_id:, **)
+            proposals = Sequel[:synapse_proposals]
+            signals = Sequel[:synapse_signals]
+            previous = Legion::Data::Model::Synapse::SynapseProposal.join(:synapse_signals, id: proposals[:signal_id])
+                                                                    .join(:tasks, id: signals[:task_id])
+                                                                    .where(proposals[:synapse_id]     => entry[:synapse_id],
+                                                                           proposals[:proposal_type]  => 'workflow_review',
+                                                                           Sequel[:tasks][:tenant_id] => tenant_id)
+                                                                    .select_all(:synapse_proposals).reverse_order(proposals[:id]).first
+            return unless previous && json_load(previous.inputs)[:version] == entry[:version]
+
+            successes = observations(tenant_id: tenant_id).where(signals[:synapse_id] => entry[:synapse_id], signals[:downstream_outcome] => 'success')
+                                                          .where(signals[:id] > previous.signal_id).where(signals[:id] < entry[:episode_signal_id])
+            previous unless successes.limit(@policy[:history_limit]).all.any? { |row| valid_key?(row: row) }
+          end
+
+          private
+
+          def valid_tenant?(tenant_id:)
+            tenant_id.nil? || (tenant_id.is_a?(String) && !tenant_id.empty?)
+          end
+
+          def review_deliveries
+            deliveries.where(Sequel[:synapse_signals][:synapse_id] => review_route_id)
+                      .select_append(Sequel[:parents][:results].as(:source_receipt))
+          end
+
+          def ready_receipt?(value:)
+            value.is_a?(String) && json_load(value) == { success: true, status: 'ready' }
+          rescue Legion::JSON::ParseError => e
+            handle_exception(e, level: :warn, operation: :validate_workflow_source)
+            false
+          end
+
+          def task_pairs
+            active = Legion::Extensions::Synapse::Helpers::RelationshipWrapper.active_functions
+            signals = Sequel[:synapse_signals]
+            tasks = Sequel[:tasks]
+            parents = Sequel[:parents]
+            parent_scope = Sequel.|({ tasks[:tenant_id] => parents[:tenant_id] }, { tasks[:tenant_id] => nil, parents[:tenant_id] => nil })
+            Legion::Data::Model::Synapse::SynapseSignal
+              .join(:tasks, id: signals[:task_id])
+              .join(Sequel.as(:tasks, :parents), id: tasks[:parent_id])
+              .join(:synapses, id: signals[:synapse_id])
+              .join(:relationships, id: Sequel[:synapses][:relationship_id])
+              .join(active.as(:source), id: parents[:function_id])
+              .join(active.as(:target), id: tasks[:function_id])
+              .where(parent_scope)
+              .where(parents[:status] => 'task.completed', parents[:cancelled_at] => nil, tasks[:cancelled_at] => nil,
+                     Sequel[:target][:remote_invocable] => true)
+          end
+
+          def deliveries
+            signals = Sequel[:synapse_signals]
+            routes = Sequel[:synapses]
+            edges = Sequel[:relationships]
+            tasks = Sequel[:tasks]
+            target = Sequel[:target]
+            age = (@now - @policy[:window_seconds])..@now
+            task_pairs
+              .where(signals[:passed_attention] => true, signals[:transform_success] => true, signals[:created_at] => age,
+                     signals[:target_runner_class] => target[:namespace], signals[:target_function] => target[:name],
+                     Sequel[:source][:id] => routes[:source_function_id], target[:id] => routes[:target_function_id],
+                     tasks[:relationship_id] => edges[:id], routes[:status] => 'active', routes[:origin] => 'explicit',
+                     edges[:active] => true, edges[:trigger_id] => routes[:source_function_id], edges[:action_id] => routes[:target_function_id])
+              .select(signals[:id].as(:signal_id), signals[:synapse_id], signals[:task_id], signals[:downstream_outcome],
+                      signals[:created_at], signals[:evaluation_key], tasks[:parent_id], tasks[:master_id], tasks[:relationship_id],
+                      tasks[:tenant_id], target[:namespace].as(:runner_class), target[:name].as(:function), routes[:version])
+              .naked
+          end
+
+          def summarize(tenant_id:, review_task_id:, through_signal_id: nil)
+            candidates = observations(tenant_id: tenant_id)
+            candidates = candidates.where(Sequel[:synapse_signals][:id] <= through_signal_id) if through_signal_id
+            rows = candidates.reverse_order(Sequel[:synapse_signals][:id]).limit(@policy[:history_limit]).all
+            rows = rows.select { |row| valid_key?(row: row) }.uniq { |row| row[:task_id] }
+            episodes = rows.group_by { |row| row[:synapse_id] }.values.filter_map do |history|
+              episode(history: history.reverse, review_task_id: review_task_id)
+            end
+            recoveries, checks = episodes.partition { |entry| entry.key?(:recovery_id) }
+            { success: true, measured: rows.any?, checks: checks.first(@policy[:max_checks]), recoveries: recoveries.first(@policy[:max_checks]) }
+          end
+
+          def episode(history:, review_task_id:)
+            last = history.rindex { |row| row[:downstream_outcome] == 'failed' }
+            return unless last
+
+            streak = history.take(last + 1)
+            previous = streak.rindex { |row| row[:downstream_outcome] == 'success' }
+            failures = previous ? streak.drop(previous + 1) : streak
+            return if failures.size < @policy[:min_failures]
+
+            recovery = history[last + 1]
+            entry = failures.last.slice(:synapse_id, :relationship_id, :runner_class, :function, :version)
+            entry.merge!(review_task_id: review_task_id, failures: failures.size, episode_signal_id: failures.first[:signal_id],
+                         task_ids: failures.last(@policy[:citation_limit]).map { |row| row[:task_id] },
+                         latest_at: (recovery || failures.last)[:created_at].to_i)
+            entry[:recovery_id] = recovery[:task_id] if recovery
+            entry
+          end
+
+          def with_review_ids(entry:, tenant_id:)
+            proposal = prior_review(entry: entry, tenant_id: tenant_id)
+            return entry unless proposal
+
+            vote = Legion::Data::Model::Synapse::SynapseChallenge.first(proposal_id: proposal.id, challenger_type: 'workflow')
+            grade = vote.outcome if vote&.resolved_at && %w[correct incorrect].include?(vote.outcome)
+            entry.merge(proposal_id: proposal.id, challenge_id: vote&.id, challenge_outcome: grade).compact
+          end
+        end
+      end
+    end
+  end
+end

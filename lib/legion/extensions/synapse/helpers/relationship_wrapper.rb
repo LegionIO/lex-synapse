@@ -2,7 +2,9 @@
 
 require 'legion/extensions/synapse/data'
 require 'legion/extensions/synapse/helpers/confidence'
+require 'legion/data/model'
 require 'legion/json'
+require 'legion/logging/helper'
 
 module Legion
   module Extensions
@@ -10,8 +12,57 @@ module Legion
       module Helpers
         module RelationshipWrapper
           extend Legion::Settings::Helper
+          extend Legion::Logging::Helper
+
+          REVIEW_NAME = 'gaia.workflow.review'
+          REVIEW_TYPE = 'synapse_review'
+          REVIEW_SOURCE = 'Legion::Extensions::Agentic::Executive::Runners::Goals'
+          REVIEW_TARGET = 'Legion::Extensions::Synapse::Runners::GaiaReport'
+          REVIEW_FUNCTION = 'review_workflow'
 
           class << self
+            # Only an explicitly selected, registered relationship can affect dispatch.
+            def status(relationship_id:, include_disabled: false, **)
+              return { success: false, reason: :invalid_id } unless relationship_id.is_a?(Integer) && relationship_id.positive?
+
+              row = Legion::Data::Model::Relationship.where(id: relationship_id).first
+              inspect_relationship(row: row, include_disabled: include_disabled).merge(relationship_id: relationship_id)
+            end
+
+            def enroll(relationship_id:, **)
+              return { success: false, reason: :invalid_id } unless relationship_id.is_a?(Integer) && relationship_id.positive?
+
+              model = Legion::Data::Model::Relationship
+              options = model.db.database_type == :sqlite ? { mode: :immediate } : {}
+              model.db.transaction(savepoint: true, **options) do
+                row = model.where(id: relationship_id).for_update.first
+                checked = inspect_relationship(row: row, include_disabled: false).merge(relationship_id: relationship_id)
+                next checked unless checked[:success]
+                next checked.merge(created: false) if checked[:enrolled]
+
+                wrapped = wrap(relationship: row)
+                checked.merge(enrolled: true, created: true, synapse_id: wrapped.id)
+              end
+            end
+
+            def review_route?(synapse:, **)
+              return false unless synapse.relationship_id && Array(Legion::Data::Models.loaded_models).include?('relationship')
+
+              Legion::Data::Model::Relationship.where(id: synapse.relationship_id)
+                                               .where(Sequel.|({ relationship_type: REVIEW_TYPE }, { name: REVIEW_NAME })).any?
+            end
+
+            def active_functions(**)
+              functions = Sequel[:functions]
+              runners = Sequel[:runners]
+              extensions = Sequel[:extensions]
+              Legion::Data::Model::Function
+                .join(:runners, id: functions[:runner_id]).join(:extensions, id: runners[:extension_id])
+                .where(functions[:active] => true, runners[:active] => true, extensions[:active] => true)
+                .select(functions[:id], functions[:name], functions[:remote_invocable], runners[:namespace], extensions[:name].as(:extension))
+                .naked
+            end
+
             # Keep the original positional relationship Hash and accept Data's
             # Relationship model directly, as well as named arguments.
             def wrap(record = nil, relationship: record, **fields)
@@ -49,6 +100,60 @@ module Legion
             end
 
             private
+
+            def inspect_relationship(row:, include_disabled:)
+              return { success: false, reason: :missing } unless row
+              return { success: false, reason: :disabled } unless include_disabled || row[:active]
+
+              source, target = registered_functions(row: row)
+              return { success: false, reason: :unavailable } unless source && target && target[:remote_invocable]
+
+              review = review_destination?(row: row, target: target)
+              return { success: false, reason: :invalid_review } if review && !review_edge?(row: row, source: source, target: target)
+
+              routes = Legion::Data::Model::Synapse::Synapse.where(relationship_id: row.id).limit(2).all
+              route = routes.first
+              return { success: false, reason: :conflicting_route } if route && (routes.size > 1 || !matching_route?(route: route, row: row, review: review))
+
+              { success: true, enrolled: !route.nil?, synapse_id: route&.id, source_function_id: source[:id], target_function_id: target[:id] }
+            end
+
+            def registered_functions(row:)
+              ids = row.values.values_at(:trigger_id, :action_id)
+              matches = active_functions.where(Sequel[:functions][:id] => ids).to_hash(:id)
+              matches.values_at(*ids)
+            end
+
+            def review_destination?(row:, target:)
+              row[:name] == REVIEW_NAME || row[:relationship_type] == REVIEW_TYPE ||
+                (target[:namespace] == REVIEW_TARGET && target[:name] == REVIEW_FUNCTION)
+            end
+
+            def review_edge?(row:, source:, target:)
+              return false unless row[:name] == REVIEW_NAME && row[:relationship_type] == REVIEW_TYPE
+              return false if row[:active] && row[:status] != 'active'
+              return false if row[:chain_id] || row[:options] || row[:debug]
+              return false unless source[:remote_invocable] == false
+              return false unless source.values_at(:extension, :namespace, :name) == ['agentic_executive', REVIEW_SOURCE, 'advance']
+              return false unless target.values_at(:extension, :namespace, :name) == ['synapse', REVIEW_TARGET, REVIEW_FUNCTION]
+              return false unless row[:allow_new_chains] && row[:delay].zero? && row[:transformation].nil? && row[:engine].nil?
+
+              ready_condition?(value: row[:conditions])
+            end
+
+            def matching_route?(route:, row:, review:)
+              return false unless route.source_function_id == row[:trigger_id] && route.target_function_id == row[:action_id]
+              return false unless route.origin == 'explicit' && route.status == 'active'
+
+              !review || (route.transform.nil? && ready_condition?(value: route.attention))
+            end
+
+            def ready_condition?(value:)
+              value.is_a?(String) && Legion::JSON.load(value) == { all: [{ fact: 'results.status', operator: 'equal', value: 'ready' }] }
+            rescue Legion::JSON::ParseError => e
+              handle_exception(e, level: :warn, operation: :validate_review_condition)
+              false
+            end
 
             def stored_conditions(conditions:)
               return if conditions.nil? || conditions.to_s.strip.empty?

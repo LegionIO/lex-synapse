@@ -13,10 +13,8 @@ module Legion
         {
           routing_strategy: 'direct',
           crystallize:      { interval_seconds: 300, emergence_threshold: 20, traffic_sample_limit: 1000, outcome_recovery_limit: 50, relationship_ids: [] },
-          pain:             {
-            consecutive_failure_threshold: 3, dampening_window_seconds: 300,
-            minimum_baseline_signals: 5, dampening_multiplier: 2.0
-          },
+          workflow_review:  { enabled: true, history_limit: 256, window_seconds: 604_800, min_failures: 2, max_checks: 5, citation_limit: 4 },
+          pain:             { consecutive_failure_threshold: 3, dampening_window_seconds: 300, minimum_baseline_signals: 5, dampening_multiplier: 2.0 },
           homeostasis:      {
             interval_seconds: 30, window_seconds: 60, baseline_alpha: 0.1,
             spike_multiplier: 3.0, spike_duration_seconds: 60, drought_multiplier: 10.0

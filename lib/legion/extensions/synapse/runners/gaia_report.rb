@@ -5,6 +5,7 @@ require 'legion/logging/helper'
 require 'legion/extensions/synapse/data'
 require 'legion/extensions/synapse/helpers/confidence'
 require 'legion/extensions/synapse/helpers/reporting_tools'
+require 'legion/extensions/synapse/helpers/workflow_review'
 
 module Legion
   module Extensions
@@ -34,6 +35,17 @@ module Legion
                        outputs: { success: { type: :boolean }, summary: { type: :object }, mutations_1h: { type: :integer },
                                   mutation_types: { type: :object }, mutation_triggers: { type: :object },
                                   workflow_outcomes_1h: { type: :array }, pending_reviews: { type: :array } }
+            definition :review_workflow,
+                       desc: 'Check a registered workflow for repeated technical failures and verified recoveries.',
+                       remote_invocable: true, mcp_exposed: false,
+                       inputs: { status: { type: :string, required: true } },
+                       outputs: { success: { type: :boolean }, measured: { type: :boolean }, checks: { type: :array }, recoveries: { type: :array } }
+          end
+
+          def review_workflow(status:, task_id: nil, parent_id: nil, master_id: nil, **context)
+            Legion::Extensions::Synapse::Helpers::WorkflowReview.new.review(
+              status: status, task_id: task_id, parent_id: parent_id, master_id: master_id, **context.slice(:tenant_id)
+            )
           end
 
           def gaia_summary(**)

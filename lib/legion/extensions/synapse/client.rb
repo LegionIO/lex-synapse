@@ -60,6 +60,18 @@ module Legion
           super
         end
 
+        def relationship_status(relationship_id:, include_disabled: false, **)
+          Legion::Extensions::Synapse::Helpers::RelationshipWrapper.status(relationship_id: relationship_id, include_disabled: include_disabled)
+        end
+
+        def enroll_relationship(relationship_id:, **)
+          Legion::Extensions::Synapse::Helpers::RelationshipWrapper.enroll(relationship_id: relationship_id)
+        end
+
+        def workflow_reviews(tenant_id: nil, limit: nil, since: nil, **)
+          Legion::Extensions::Synapse::Helpers::WorkflowReview.new.history(tenant_id: tenant_id, limit: limit, since: since)
+        end
+
         def create(source_function_id:, target_function_id:, attention: nil, transform: nil,
                    routing_strategy: settings[:routing_strategy], origin: 'explicit', relationship_id: nil, **)
           started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)

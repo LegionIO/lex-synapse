@@ -77,9 +77,7 @@ module Legion
                 validate_adjustment!(scoring, event)
                 delta = scoring[:adjustments][event]
               end
-              result = confidence + delta
-              result += scoring[:adjustments][:consecutive_bonus] if event == :success && consecutive_successes > scoring[:consecutive_bonus_threshold]
-              new_confidence = clamp(result)
+              new_confidence = adjusted_score(confidence: confidence, delta: delta, event: event, streak: consecutive_successes, scoring: scoring)
               log.debug { "adjust event=#{event} streak=#{consecutive_successes} before=#{confidence} after=#{new_confidence}" }
               Legion::Events.emit('synapse.confidence_update', delta: delta, event: event, new_confidence: new_confidence) if defined?(Legion::Events)
               new_confidence
@@ -100,16 +98,16 @@ module Legion
 
               validate_adjustment!(scoring, event)
               delta = scoring[:adjustments][event]
-              streak = event == :success ? Sequel[:consecutive_successes] + 1 : 0
-              adjustment = delta
-              if event == :success
-                adjustment += Sequel.case({ (streak > scoring[:consecutive_bonus_threshold]) => scoring[:adjustments][:consecutive_bonus] },
-                                          0)
+              model = Legion::Data::Model::Synapse::Synapse
+              options = model.db.database_type == :sqlite ? { mode: :immediate } : {}
+              model.db.transaction(**options) do
+                row = model.where(id: synapse.id)
+                current = row.for_update.first!
+                streak = event == :success ? current.consecutive_successes + 1 : 0
+                score = adjusted_score(confidence: current.confidence, delta: delta, event: event, streak: streak, scoring: scoring)
+                row.update(confidence: score, consecutive_successes: streak)
+                synapse.refresh
               end
-              confidence = Sequel[:confidence] + adjustment
-              clamped = Sequel.case({ (confidence < 0.0) => 0.0, (confidence > 1.0) => 1.0 }, confidence)
-              Legion::Data::Model::Synapse::Synapse.where(id: synapse.id).update(confidence: clamped, consecutive_successes: streak)
-              synapse.refresh
               log.debug { "adjust_persisted synapse_id=#{synapse.id} event=#{event} confidence=#{synapse.confidence}" }
               Legion::Events.emit('synapse.confidence_update', delta: delta, event: event, new_confidence: synapse.confidence) if defined?(Legion::Events)
               synapse.confidence
@@ -161,6 +159,14 @@ module Legion
             end
 
             private
+
+            # Apply the configured decimal change exactly before converting back
+            # to the stored Float. A tolerance would promote genuinely lower scores.
+            def adjusted_score(confidence:, delta:, event:, streak:, scoring:)
+              result = Rational(confidence.to_s) + Rational(delta.to_s)
+              result += Rational(scoring[:adjustments][:consecutive_bonus].to_s) if event == :success && streak > scoring[:consecutive_bonus_threshold]
+              clamp(result.to_f)
+            end
 
             def benefit_estimate(rows:, latest:, scoring:, prior:)
               same, other = rows.partition { |row| row[:matched] }

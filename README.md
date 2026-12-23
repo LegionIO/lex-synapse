@@ -178,6 +178,10 @@ to 60. `proposals.proactive_interval` defaults to 300. The reporting windows for
 
 | Setting | Default | Effect |
 | --- | --- | --- |
+| `workflow_review.enabled` | true | Allow reviews on an explicitly installed ready-goal workflow. This creates no relationships by itself. |
+| `workflow_review.history_limit`, `workflow_review.window_seconds` | 256, 604800 | Bound the delivery sample and accepted age of evidence in seconds. |
+| `workflow_review.min_failures` | 2 | Require this many consecutive distinct failures on one route. Must fit in the history limit. |
+| `workflow_review.max_checks`, `workflow_review.citation_limit` | 5, 4 | Cap checks and recoveries separately and bound the failing task IDs cited by each finding. |
 | `proposals.minimum_sample_size` | 10 | Smallest nonempty sample eligible for analysis. |
 | `proposals.success_sample_limit`, `proposals.drift_sample_limit`, `proposals.routing_sample_limit` | 100, 50, 50 | Sample recent transform attempts or completed downstream deliveries. Zero skips that analysis. The routing limit also bounds samples and review entries in GAIA reflection. |
 | `proposals.pain_correlation_threshold`, `proposals.failure_context_limit` | 3, 10 | Trigger attention review after enough failures and bound the count shared with the reviewer. A zero threshold disables this trigger. |
@@ -295,9 +299,15 @@ Use the ID returned by a workflow installation to enroll exactly the intended
 relationship. On a host with the shared Data models loaded, the manual form is
 
 ```ruby
-relationship = Legion::Data::Model::Relationship[42]
-route = Legion::Extensions::Synapse::Helpers::RelationshipWrapper.wrap(relationship: relationship)
+client = Legion::Extensions::Synapse::Client.new
+status = client.relationship_status(relationship_id: 42)
+client.enroll_relationship(relationship_id: 42) if status[:success] && !status[:enrolled]
 ```
+
+Inspection reads the active relationship and registered endpoints. Enrollment
+requires an active, remotely callable destination. The source can be local.
+Inspect a disabled relationship with `include_disabled: true`. Neither operation
+reactivates a disabled relationship or replaces a conflicting route.
 
 For automatic enrollment, set `extensions.synapse.crystallize.relationship_ids`
 to a list of positive relationship IDs such as `[42]`. The Crystallize timer
@@ -317,6 +327,52 @@ relationship = { id: 42, trigger_function_id: 1, function_id: 2,
                  transformation: '{"template":"$.results.record","engine":"jsonpath"}' }
 synapse = Legion::Extensions::Synapse::Helpers::RelationshipWrapper.wrap(relationship)
 ```
+
+### Review a workflow after GAIA prepares a goal
+
+Enroll the workflow relationships you want to measure first. On a host with the
+GAIA workflow command, register Executive, Tasker and Synapse against the same
+catalog. Upgrade every consumer to Tasker 0.4.2 and Synapse 0.4.43 or later.
+The host and Executive must persist a successful `ready` receipt on the completed
+goal task. Inspect and preview the dedicated review relationship before enabling it.
+
+```sh
+legionio workflow gaia-review --status
+legionio workflow gaia-review --dry-run
+legionio workflow gaia-review --enable
+```
+
+Tick already runs the local Executive goal. When it reaches `ready`, Tasker
+delivers the status through `gaia.workflow.review` to
+`Legion::Extensions::Synapse::Runners::GaiaReport#review_workflow`. This job
+has no MCP tool. Synapse verifies the parent receipt, child IDs, active
+relationship, target and evaluation key before measuring other enrolled routes.
+It uses the exact task tenant. An omitted tenant selects only unscoped tasks.
+
+```ruby
+report = client.workflow_reviews(since: Time.now - 3600, limit: 5)
+report[:checks]     # recurring failures with the route and failing task IDs
+report[:recoveries] # first successful task after a qualifying failure streak
+```
+
+The reader verifies the latest completed report against its source deliveries.
+A fresh success invalidates an earlier failure check immediately. The next
+completed review can report the recovery. A review with no qualifying delivery
+evidence reports `measured: false`. These findings describe technical outcomes
+and contribute no personal preference scores.
+
+The normal Challenge timer records one `workflow_review` prediction per
+uninterrupted failure streak. It uses the next independent completed delivery
+on the same route version to grade that prediction. A success disproves it.
+A failure confirms it. A skipped, cancelled or repeated task has no effect.
+Once graded, the reader returns `challenge_outcome` as `correct` or `incorrect`
+alongside the proposal and challenge IDs. A later recovery keeps the original grade.
+These proposals stay `review_only`, even after operator approval. The usual
+proactive and challenge settings bound creation and grading. All numeric
+`workflow_review` settings require positive integers.
+
+Use `legionio workflow gaia-review --disable` to stop new reviews and retain
+the relationship and its history.
 
 ## Data Model
 
@@ -376,7 +432,7 @@ LLM tool discovery.
 
 ## Dependencies
 
-- `legion-data` >= 1.4.17
+- `legion-data` >= 1.6.25 with migration 071 for the relationship's transformation engine
 - `legion-settings` >= 1.4.5
 - `legion-logging` >= 1.5.0
 - `legion-transport` >= 1.4.32

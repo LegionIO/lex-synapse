@@ -9,7 +9,7 @@ module Legion
         module Proposals
           extend Legion::Settings::Helper
 
-          VALID_PROPOSAL_TYPES = %w[llm_transform attention_mutation transform_mutation route_change].freeze
+          VALID_PROPOSAL_TYPES = %w[llm_transform attention_mutation transform_mutation route_change workflow_review].freeze
           VALID_TRIGGERS = %w[reactive proactive].freeze
           VALID_STATUSES = %w[pending challenging challenged approved rejected applied expired auto_accepted auto_rejected].freeze
 

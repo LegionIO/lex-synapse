@@ -5,6 +5,7 @@ require 'legion/logging/helper'
 require 'legion/extensions/synapse/helpers/challenge'
 require 'legion/extensions/synapse/helpers/proposals'
 require 'legion/extensions/synapse/helpers/confidence'
+require 'legion/extensions/synapse/helpers/workflow_challenges'
 require 'legion/extensions/synapse/data'
 require 'legion/extensions/synapse/runners/blast_radius'
 require 'legion/extensions/synapse/runners/mutate'
@@ -167,7 +168,9 @@ module Legion
             log.debug { "run_challenge_cycle challenged=#{challenged} deferred=#{deferred} applied=#{applied} outcome_window=#{window}" }
             return { challenged: challenged, deferred: deferred, applied: applied, resolved: 0 } unless window.positive?
 
-            resolved = resolve_ready_challenges
+            technical = Legion::Extensions::Synapse::Helpers::WorkflowChallenges.new.run(limit: max - challenged - deferred)
+            challenged += technical[:challenged]
+            resolved = resolve_ready_challenges + technical[:resolved]
 
             elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
             if (challenged + deferred + applied + resolved).positive?

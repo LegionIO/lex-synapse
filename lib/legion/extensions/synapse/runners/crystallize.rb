@@ -70,23 +70,16 @@ module Legion
             pending = ids.uniq - Legion::Data::Model::Synapse::Synapse.where(relationship_id: ids).select_map(:relationship_id)
             return [] if pending.empty?
 
-            # A selected relationship can be visible to several hosts. Recheck
-            # inside the transaction and leave already learned state alone.
-            model = Legion::Data::Model::Relationship
-            options = model.db.database_type == :sqlite ? { mode: :immediate } : {}
-            targets = Legion::Data::Model::Function.where(active: true, remote_invocable: true).select(:id)
-            model.db.transaction(**options) do
-              rows = model.where(id: pending, active: true, action_id: targets).exclude(trigger_id: nil).order(:id).for_update.all
-              missing = pending - rows.map(&:id)
-              log.warn("crystallize skipped unavailable relationships=#{missing.join(',')}") unless missing.empty?
-              existing = Legion::Data::Model::Synapse::Synapse.where(relationship_id: pending).select_map(:relationship_id)
-              rows.filter_map do |relationship|
-                next if existing.include?(relationship.id)
-
-                synapse = Legion::Extensions::Synapse::Helpers::RelationshipWrapper.wrap(relationship: relationship)
-                log.info("crystallize enrolled relationship_id=#{relationship.id} synapse_id=#{synapse.id}")
-                { id: synapse.id, source: synapse.source_function_id, target: synapse.target_function_id }
+            pending.filter_map do |id|
+              result = Legion::Extensions::Synapse::Helpers::RelationshipWrapper.enroll(relationship_id: id)
+              unless result[:success]
+                log.warn("crystallize skipped relationship_id=#{id} reason=#{result[:reason]}")
+                next
               end
+              next unless result[:created]
+
+              log.info("crystallize enrolled relationship_id=#{id} synapse_id=#{result[:synapse_id]}")
+              { id: result[:synapse_id], source: result[:source_function_id], target: result[:target_function_id] }
             end
           end
 

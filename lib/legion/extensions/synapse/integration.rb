@@ -19,13 +19,21 @@ module Legion
           include Legion::Logging::Helper
           include Legion::Data::Helper
 
-          def evaluate_relationship(relationship_id:, payload:, original_args: nil, evaluation_key: nil, **)
+          def evaluate_relationship(relationship_id:, payload:, original_args: nil, evaluation_key: nil, review_task: nil, scope_mismatch: false, **)
             return { wrapped: false } if relationship_id.nil?
 
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             synapse = Legion::Data::Model::Synapse::Synapse.first(relationship_id: relationship_id)
             log.debug { "evaluate_relationship relationship_id=#{relationship_id} wrapped=#{!synapse.nil?}" }
             return { wrapped: false } unless synapse
+            return { wrapped: true, allowed: false, reason: :scope_mismatch } if scope_mismatch == true
+
+            if review_task || Legion::Extensions::Synapse::Helpers::RelationshipWrapper.review_route?(synapse: synapse)
+              review = Legion::Extensions::Synapse::Helpers::WorkflowReview.new
+              unless review.ready?(synapse: synapse, payload: payload, review_task: review_task, evaluation_key: evaluation_key)
+                return { wrapped: true, allowed: false, reason: :unverified_review }
+              end
+            end
 
             client = Legion::Extensions::Synapse::Client.new(
               conditioner_client: Legion::Extensions::Conditioner::Client.new,

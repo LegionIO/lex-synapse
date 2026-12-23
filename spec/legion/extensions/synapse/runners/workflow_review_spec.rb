@@ -1,0 +1,374 @@
+# frozen_string_literal: true
+
+require 'spec_helper'
+require 'legion/extensions/synapse/client'
+require 'legion/extensions/synapse/integration'
+
+RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow review' do
+  subject(:client) { Legion::Extensions::Synapse::Client.new }
+
+  let(:tenant) { 'example' }
+  let(:source) { 'Legion::Extensions::Agentic::Executive::Runners::Goals' }
+  let(:destination) { 'Example::Runners::Projects' }
+  let(:signals) { Legion::Data::Model::Synapse::SynapseSignal }
+  let(:proposals) { Legion::Data::Model::Synapse::SynapseProposal }
+  let(:verdicts) { Legion::Data::Model::Synapse::SynapseChallenge }
+  let(:tasks) { Legion::Data::Model::Task }
+  let(:review) { delivery(route: review_route, status: 'task.queued') }
+
+  let(:review_route) do
+    trigger = register(extension: 'agentic_executive', runner: source, function: 'advance', remote_invocable: false)
+    action = register(extension: 'synapse', runner: described_class.name, function: 'review_workflow')
+    conditions = Legion::JSON.dump({ all: [{ fact: 'results.status', operator: 'equal', value: 'ready' }] })
+    enroll(trigger: trigger, action: action, name: 'gaia.workflow.review', relationship_type: 'synapse_review', conditions: conditions)
+  end
+
+  let(:workflow) do
+    trigger = register(extension: 'example', runner: 'Example::Runners::Collect', function: 'collect')
+    action = register(extension: 'projects', runner: destination, function: 'submit')
+    enroll(trigger: trigger, action: action, name: 'submit projects')
+  end
+
+  around do |example|
+    Legion::Data::Model::Synapse::Synapse.db.transaction(rollback: :always) { example.run }
+  end
+
+  before do
+    catalog
+    task_tables
+    allow(Legion::Data::Models).to receive(:loaded_models).and_return(%w[extension runner function relationship task])
+  end
+
+  def table(model:, name:, **, &definition)
+    Legion::Data::Model::Synapse::Synapse.db.create_table(name, &definition)
+    stub_const("Legion::Data::Model::#{model}", Class.new(Sequel::Model) { set_dataset name })
+  end
+
+  def catalog
+    table(model: 'Extension', name: :extensions) do
+      primary_key :id
+      String :name
+      TrueClass :active, default: true
+    end
+    table(model: 'Runner', name: :runners) do
+      primary_key :id
+      Integer :extension_id
+      String :namespace
+      TrueClass :active, default: true
+    end
+    table(model: 'Function', name: :functions) do
+      primary_key :id
+      Integer :runner_id
+      String :name
+      TrueClass :active, default: true
+      TrueClass :remote_invocable, default: true
+    end
+  end
+
+  def task_tables
+    table(model: 'Relationship', name: :relationships) do
+      primary_key :id
+      Integer :trigger_id
+      Integer :action_id
+      String :name
+      String :status, default: 'active'
+      String :relationship_type, default: 'chain'
+      String :conditions
+      String :transformation
+      String :engine
+      TrueClass :allow_new_chains, default: true
+      TrueClass :active, default: true
+      Integer :delay, default: 0
+    end
+    table(model: 'Task', name: :tasks) do
+      primary_key :id
+      Integer :function_id
+      Integer :parent_id
+      Integer :master_id
+      Integer :relationship_id
+      String :status
+      String :results
+      String :payload
+      String :tenant_id
+      DateTime :created, default: Sequel::CURRENT_TIMESTAMP
+      DateTime :cancelled_at
+    end
+  end
+
+  def register(extension:, runner:, function:, remote_invocable: true, **)
+    entry = Legion::Data::Model::Extension.create(name: extension)
+    target = Legion::Data::Model::Runner.create(extension_id: entry.id, namespace: runner)
+    Legion::Data::Model::Function.create(runner_id: target.id, name: function, remote_invocable: remote_invocable)
+  end
+
+  def enroll(trigger:, action:, **attributes)
+    edge = Legion::Data::Model::Relationship.create(trigger_id: trigger.id, action_id: action.id, **attributes)
+    client.enroll_relationship(relationship_id: edge.id)
+    Legion::Data::Model::Synapse::Synapse.first(relationship_id: edge.id)
+  end
+
+  def delivery(route:, status:, tenant_id: tenant, **)
+    target = Legion::Data::Model::Function[route.target_function_id]
+    runner = Legion::Data::Model::Runner[target.runner_id]
+    receipt = Legion::JSON.dump({ success: true, status: 'ready' }) if target.name == 'review_workflow'
+    parent = tasks.create(function_id: route.source_function_id, status: 'task.completed', tenant_id: tenant_id, results: receipt)
+    child = tasks.create(parent_id: parent.id, master_id: parent.id, function_id: target.id, relationship_id: route.relationship_id,
+                         status: status, tenant_id: tenant_id, payload: 'unused task input')
+    outcome = { 'task.failed' => 'failed', 'task.exception' => 'failed', 'task.completed' => 'success' }[status]
+    signal = signals.create(synapse_id: route.id, task_id: child.id, target_runner_class: runner.namespace, target_function: target.name,
+                            passed_attention: true, transform_success: true, downstream_outcome: outcome,
+                            evaluation_key: "task:#{parent.id}:relationship:#{route.relationship_id}:child:0")
+    { parent: parent, task: child, signal: signal }
+  end
+
+  def failure(tenant_id: tenant, **)
+    delivery(route: workflow, status: 'task.failed', tenant_id: tenant_id)
+  end
+
+  def assess(job: review, **)
+    task = job.fetch(:task)
+    client.review_workflow(status: 'ready', task_id: task.id, parent_id: task.parent_id, master_id: task.master_id, **)
+  end
+
+  def commit_review(job:, result:, **)
+    job[:task].update(status: 'task.completed', results: Legion::JSON.dump(result))
+    job[:signal].update(downstream_outcome: 'success')
+  end
+
+  def history(tenant_id: tenant, **)
+    Legion::Extensions::Synapse::Client.new.workflow_reviews(tenant_id: tenant_id, since: Time.now - 3600, limit: 10)
+  end
+
+  it 'requires the registered, correlated ready delivery before reviewing anything' do
+    2.times { failure }
+    expect(assess(status: 'drafted')).to include(success: false, status: 'task.skipped')
+    expect(assess(parent_id: review[:task].id)).to include(success: false, status: 'task.skipped')
+    expect(assess(tenant_id: 'another')).to include(success: false, status: 'task.skipped')
+    review[:signal].update(passed_attention: false)
+    expect(assess).to include(success: false, status: 'task.skipped')
+    expect(proposals.count).to eq(0)
+    expect(verdicts.count).to eq(0)
+  end
+
+  it 'requires the original review contract for both scheduled and manual enrollment' do
+    edge = Legion::Data::Model::Relationship[review_route.relationship_id]
+    source = Legion::Data::Model::Function[edge.trigger_id]
+    source.update(remote_invocable: true)
+    expect(client.enroll_relationship(relationship_id: edge.id)).to include(success: false, reason: :invalid_review)
+    source.update(remote_invocable: false)
+    edge.update(conditions: '{')
+    expect(client.relationship_status(relationship_id: edge.id)).to include(success: false, reason: :invalid_review)
+    copy = Legion::Data::Model::Relationship.create(edge.values.except(:id).merge(relationship_type: 'chain'))
+    Legion::Settings.with_overlay(extensions: { synapse: { crystallize: { relationship_ids: [copy.id] } } }) do
+      expect(client.crystallize).to include(count: 0)
+    end
+    expect(client.relationship_status(relationship_id: copy.id)).to include(success: false, reason: :invalid_review)
+  end
+
+  it 'requires one exact tenant and never treats a list as a SQL selector' do
+    2.times { failure }
+    commit_review(job: review, result: assess)
+    expect { history(tenant_id: [tenant, 'another']) }.to raise_error(ArgumentError, /tenant_id/)
+    input = { parent_id: review[:parent].id, tenant_id: [tenant, 'another'] }
+    expect(Legion::Extensions::Synapse::Helpers::WorkflowReview.new.ready?(
+             synapse: review_route, payload: { status: 'ready' }, review_task: input, evaluation_key: review[:signal].evaluation_key
+           )).to be(false)
+  end
+
+  it 'honors a disabled review cycle and the configured proactive proposal limit' do
+    2.times { failure }
+    commit_review(job: review, result: assess)
+    [{ proposals: { max_per_run: 0 } }, { proposals: { proactive: false } }, { workflow_review: { enabled: false } },
+     { challenge: { enabled: false } }, { challenge: { outcome_observation_window: 0 } }].each do |policy|
+      Legion::Settings.with_overlay(extensions: { synapse: policy }) do
+        expect(client.run_challenge_cycle).to include(challenged: 0, resolved: 0)
+      end
+    end
+    expect(verdicts.count).to eq(0)
+    expect(client.run_challenge_cycle).to include(challenged: 1)
+  end
+
+  it 'ignores supplied conclusions, unrelated delivery outcomes and repeated attempts to review its own work' do
+    other = Array.new(2) { failure(tenant_id: 'another') }
+    2.times { delivery(route: review_route, status: 'task.failed') }
+    failure
+    failure[:signal].update(target_function: 'another')
+    failure[:signal].update(target_runner_class: 'Another::Runner')
+    failure[:task].update(function_id: review_route.target_function_id)
+    failure[:task].update(relationship_id: review_route.relationship_id)
+    failure[:parent].update(status: 'task.failed')
+    result = assess(checks: [{ failures: 8 }], task_ids: other.map { |row| row[:task].id })
+    expect(result).to include(checks: [], recoveries: [])
+    expect(proposals.count).to eq(0)
+    expect(verdicts.count).to eq(0)
+  end
+
+  it 'never proposes a replacement for the review trigger even at autonomous confidence' do
+    review_route.update(confidence: 0.95)
+    10.times { delivery(route: review_route, status: 'task.failed') }
+    transformer = double('transformer')
+    expect(transformer).not_to receive(:transform)
+    decision = client.evaluate(synapse_id: review_route.id, payload: { status: 'ready' },
+                               conditioner_client: double('conditioner', evaluate: { valid: true }), transformer_client: transformer)
+    expect(decision).to include(success: true, passed: true)
+    expect(client.propose_proactive).to include(proposals: [])
+    expect(proposals.count).to eq(0)
+  end
+
+  it 'keeps one diagnostic per episode and never installs it as a workflow rule' do
+    episodes = Array.new(2) { failure }
+    ids = episodes.map { |row| row[:task].id }
+    result = assess
+    expect(result).to include(success: true, measured: true, recoveries: [])
+    expect(result[:checks]).to contain_exactly(include(synapse_id: workflow.id, relationship_id: workflow.relationship_id,
+                                                       runner_class: destination, function: 'submit', failures: 2, task_ids: ids))
+    assess
+    client.run_challenge_cycle
+    expect(proposals.count).to eq(0)
+    commit_review(job: review, result: result)
+    2.times { client.run_challenge_cycle }
+    expect(proposals.count).to eq(1)
+    expect(verdicts.count).to eq(1)
+    proposal = proposals.first
+    expect(proposal.values).to include(synapse_id: workflow.id, signal_id: episodes.first[:signal].id, trigger: 'proactive',
+                                       proposal_type: 'workflow_review', challenge_state: 'review_only')
+    expect(verdicts.first.values).to include(proposal_id: proposal.id, challenger_type: 'workflow', outcome: nil)
+    expect(history[:checks].first).to include(proposal_id: proposal.id, challenge_id: verdicts.first.id)
+    expect(history[:checks].first).not_to have_key(:challenge_outcome)
+    expect(client.pending_challenges).to be_empty
+    expect(client.review_proposal(proposal_id: proposal.id, status: 'applied')).to include(success: false)
+    expect(client.review_proposal(proposal_id: proposal.id, status: 'approved')).to include(success: true)
+    expect(client.apply_proposal(proposal_id: proposal.id)).to include(success: false)
+    expect(workflow.refresh.values).to include(version: 1, transform: nil)
+  end
+
+  [nil, { success: true, status: 'drafted' }, { success: false, status: 'ready' }].each do |receipt|
+    it "checks the stored Executive receipt when admitting and replaying a review with #{receipt.inspect}" do
+      2.times { failure }
+      parent = review[:parent]
+      ready = parent.results
+      changed = Legion::JSON.dump(receipt) if receipt
+      parent.update(results: changed)
+      expect(assess).to include(success: false, status: 'task.skipped')
+      input = { parent_id: parent.id, tenant_id: tenant }
+      decision = Legion::Extensions::Synapse::Integration.evaluate_relationship(
+        relationship_id: review_route.relationship_id, payload: { status: 'ready' },
+        review_task: input, evaluation_key: review[:signal].evaluation_key
+      )
+      expect(decision[:allowed]).to be(false)
+      parent.update(results: ready)
+      commit_review(job: review, result: assess)
+      expect(history[:checks].size).to eq(1)
+      parent.update(results: changed)
+      expect(history[:checks]).to be_empty
+      expect(client.run_challenge_cycle[:challenged]).to eq(0)
+    end
+  end
+
+  it 'rejects a changed child index on the single ready transition' do
+    2.times { failure }
+    commit_review(job: review, result: assess)
+    review[:signal].update(evaluation_key: "task:#{review[:parent].id}:relationship:#{review_route.relationship_id}:child:9")
+    expect(history[:checks]).to be_empty
+    expect(client.run_challenge_cycle[:challenged]).to eq(0)
+    expect(verdicts.count).to eq(0)
+  end
+
+  it 'does not issue a prediction for an earlier version of the reviewed route' do
+    2.times { failure }
+    commit_review(job: review, result: assess)
+    change = client.mutate(synapse_id: workflow.id, mutation_type: 'route_changed', changes: { routing_strategy: 'round_robin' }, trigger: 'manual')
+    expect(change).to include(success: true, version: 2)
+    expect(client.run_challenge_cycle[:challenged]).to eq(0)
+    expect(proposals.count).to eq(0)
+  end
+
+  it 'does not assign an old failure streak to a newly reviewed version of a route' do
+    2.times { failure }
+    change = client.mutate(synapse_id: workflow.id, mutation_type: 'route_changed', changes: { routing_strategy: 'round_robin' }, trigger: 'manual')
+    expect(change).to include(success: true, version: 2)
+    expect(assess).to include(measured: false, checks: [])
+    2.times { failure[:signal].update(created_at: Time.now) }
+    expect(assess[:checks]).to contain_exactly(include(version: 2, failures: 2))
+  end
+
+  it 'does not grade a prediction after a cited delivery no longer belongs to the same tenant' do
+    cited = failure
+    failure
+    commit_review(job: review, result: assess)
+    expect(client.run_challenge_cycle[:challenged]).to eq(1)
+    cited[:task].update(tenant_id: 'another')
+    delivery(route: workflow, status: 'task.completed')
+    expect(client.run_challenge_cycle[:resolved]).to eq(0)
+    expect(verdicts.first.outcome).to be_nil
+  end
+
+  it 'keeps one prediction as history slides until a successful delivery separates the failure streaks' do
+    Legion::Settings.with_overlay(extensions: { synapse: { workflow_review: { history_limit: 2, min_failures: 2 } } }) do
+      2.times { failure }
+      commit_review(job: review, result: assess)
+      expect(client.run_challenge_cycle[:challenged]).to eq(1)
+
+      failure
+      repeated = delivery(route: review_route, status: 'task.queued')
+      commit_review(job: repeated, result: assess(job: repeated))
+      expect(client.run_challenge_cycle).to include(resolved: 1, challenged: 0)
+      expect(verdicts.count).to eq(1)
+
+      delivery(route: workflow, status: 'task.completed')
+      2.times { failure }
+      restarted = delivery(route: review_route, status: 'task.queued')
+      commit_review(job: restarted, result: assess(job: restarted))
+      expect(client.run_challenge_cycle[:challenged]).to eq(1)
+      expect(verdicts.count).to eq(2)
+    end
+  end
+
+  { 'task.completed' => 'incorrect', 'task.failed' => 'correct' }.each do |status, grade|
+    it "grades the prediction once from a later independent #{status} task on that route" do
+      2.times { failure }
+      commit_review(job: review, result: assess)
+      client.run_challenge_cycle
+      verdict = verdicts.first
+      failure(tenant_id: 'another')
+      delivery(route: review_route, status: 'task.completed')
+      client.run_challenge_cycle
+      expect(verdict.refresh.outcome).to be_nil
+
+      delivery(route: workflow, status: status)
+      client.run_challenge_cycle
+      expect(verdict.refresh.outcome).to eq(grade)
+      expect(verdict.resolved_at).not_to be_nil
+      original = verdict.values.dup
+      delivery(route: workflow, status: 'task.completed')
+      follow_up = delivery(route: review_route, status: 'task.queued')
+      commit_review(job: follow_up, result: assess(job: follow_up))
+      client.run_challenge_cycle
+      expect(history[:recoveries]).to contain_exactly(include(challenge_id: verdict.id, challenge_outcome: grade))
+      failure
+      client.run_challenge_cycle
+      expect(verdict.refresh.values).to eq(original)
+      expect(proposals.count).to eq(1)
+      expect(verdicts.count).to eq(1)
+    end
+  end
+
+  it 'reads only completed reviews after a fresh client and closes the episode on an independent success' do
+    ids = Array.new(2) { failure[:task].id }
+    result = assess
+    expect(history).to include(checks: [], recoveries: [])
+    commit_review(job: review, result: result)
+    expect(history[:checks]).to contain_exactly(include(task_ids: ids, review_task_id: review[:task].id))
+    expect(history(tenant_id: 'another')).to include(checks: [], recoveries: [])
+    expect(history(tenant_id: nil)).to include(checks: [], recoveries: [])
+    expect(Legion::JSON.dump(history)).not_to include('unused task input')
+
+    success = delivery(route: workflow, status: 'task.completed')
+    follow_up = delivery(route: review_route, status: 'task.queued')
+    recovery = assess(job: follow_up)
+    expect(recovery[:checks]).to be_empty
+    expect(recovery[:recoveries]).to contain_exactly(include(task_ids: ids, recovery_id: success[:task].id))
+    commit_review(job: follow_up, result: recovery)
+    expect(history[:recoveries]).to contain_exactly(include(recovery_id: success[:task].id))
+  end
+end

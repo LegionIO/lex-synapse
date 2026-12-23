@@ -19,6 +19,18 @@ RSpec.describe Legion::Extensions::Synapse::Integration, 'Tasker result replay' 
     described_class.evaluate_relationship(relationship_id: synapse.relationship_id, payload: { value: value }, evaluation_key: key)
   end
 
+  it 'does not evaluate or reuse a tracked decision when Tasker reports a different parent tenant' do
+    fields = { payload: { value: 1 }, evaluation_key: key, scope_mismatch: true }
+    expect(described_class.evaluate_relationship(relationship_id: 14, **fields)).to eq(wrapped: false)
+    mismatch = { wrapped: true, allowed: false, reason: :scope_mismatch }
+    expect(described_class.evaluate_relationship(relationship_id: synapse.relationship_id, **fields)).to eq(mismatch)
+    expect(signals.count).to be_zero
+    expect(evaluate(key: key, value: 1)).to include(allowed: true)
+    expect(described_class.evaluate_relationship(relationship_id: synapse.relationship_id, **fields)).to eq(mismatch)
+    expect(signals.count).to eq(1)
+    expect(synapse.refresh.confidence).to eq(0.7)
+  end
+
   it 'awards credit on the actual destination outcome and omits untransformed input from the signal' do
     decision = evaluate(key: key, value: 'source payload')
     expect(evaluate(key: key, value: 'source payload')).to eq(decision)

@@ -5,6 +5,7 @@ require 'legion/extensions/synapse/helpers/target_schema'
 
 require 'legion/extensions/synapse/helpers/confidence'
 require 'legion/extensions/synapse/helpers/proposals'
+require 'legion/extensions/synapse/helpers/relationship_wrapper'
 require 'legion/extensions/synapse/data'
 
 module Legion
@@ -22,6 +23,8 @@ module Legion
               log.debug('propose_reactive skipped reason=disabled')
               return { proposals: [] }
             end
+            return { proposals: [] } if Legion::Extensions::Synapse::Helpers::RelationshipWrapper.review_route?(synapse: synapse)
+
             unless transformer_client
               log.warn("propose_reactive skipped reason=transformer_unavailable signal_id=#{signal_id}")
               return { proposals: [] }
@@ -65,6 +68,7 @@ module Legion
             Legion::Data::Model::Synapse::Synapse.where(status: 'active').order(:id).all.each do |synapse|
               break if all_proposals.size >= max_per_run
               next unless Legion::Extensions::Synapse::Helpers::Confidence.can_self_modify?(confidence: synapse.confidence)
+              next if Legion::Extensions::Synapse::Helpers::RelationshipWrapper.review_route?(synapse: synapse)
 
               transform = analyze_success_rate(synapse) || analyze_payload_drift(synapse)
               all_proposals << transform if transform
