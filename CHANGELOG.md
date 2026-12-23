@@ -11,6 +11,7 @@
 - Preserve exact confidence thresholds when applying decimal adjustments. Two 0.05 penalties from 0.70 keep the transform enabled at 0.60.
 - Exclude stale route versions, cancelled deliveries and review tasks from technical evidence. Recheck the committed parent receipt before dispatch, measurement and reuse.
 - Decline enrolled evaluations when Tasker reports a parent tenant mismatch. This prevents both stray signals and reuse of an existing decision for the wrong tenant.
+- Honor a disabled Synapse extension on already loaded clients before admitting, measuring, reading or grading workflow reviews.
 - Require `legion-data` 1.6.25 or newer for the relationship engine column added by migration 071.
 
 ## [0.4.42] - 2026-12-23

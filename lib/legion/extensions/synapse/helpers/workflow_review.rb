@@ -79,6 +79,7 @@ module Legion
           end
 
           def available?(**)
+            return false if settings[:enabled] == false
             return false unless @policy[:enabled] == true
             return false unless (%w[task relationship function runner extension] - Array(Legion::Data::Models.loaded_models)).empty?
             return false unless data_connected?

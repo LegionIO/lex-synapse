@@ -372,7 +372,9 @@ proactive and challenge settings bound creation and grading. All numeric
 `workflow_review` settings require positive integers.
 
 Use `legionio workflow gaia-review --disable` to stop new reviews and retain
-the relationship and its history.
+the relationship and its history. Already loaded clients also suspend review
+admission, reads and grading when either `extensions.synapse.enabled` or
+`extensions.synapse.workflow_review.enabled` is false.
 
 ## Data Model
 

@@ -188,6 +188,34 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
     expect(client.run_challenge_cycle).to include(challenged: 1)
   end
 
+  [{ enabled: false }, { workflow_review: { enabled: false } }].each do |policy|
+    it "stops admission, measurement and grading on a loaded client with #{policy.inspect}" do
+      2.times { failure }
+      commit_review(job: review, result: assess)
+      pending = delivery(route: review_route, status: 'task.queued')
+      parent = tasks.create(function_id: review_route.source_function_id, tenant_id: tenant, status: 'task.completed', results: pending[:parent].results)
+      input = { parent_id: parent.id, tenant_id: tenant }
+      Legion::Settings.with_overlay(extensions: { synapse: policy }) do
+        decision = Legion::Extensions::Synapse::Integration.evaluate_relationship(
+          relationship_id: review_route.relationship_id, payload: { status: 'ready' },
+          review_task: input, evaluation_key: "task:#{parent.id}:relationship:#{review_route.relationship_id}:child:0"
+        )
+        expect(decision[:allowed]).to be(false)
+        expect(assess(job: pending)).to include(success: false, status: 'task.skipped')
+        expect(client.workflow_reviews(tenant_id: tenant)).to include(success: false, checks: [], recoveries: [])
+        expect(client.run_challenge_cycle[:challenged]).to eq(0)
+      end
+      expect(client.run_challenge_cycle[:challenged]).to eq(1)
+      delivery(route: workflow, status: 'task.completed')
+      Legion::Settings.with_overlay(extensions: { synapse: policy }) do
+        expect(client.run_challenge_cycle[:resolved]).to eq(0)
+        expect(verdicts.first.outcome).to be_nil
+      end
+      expect(client.run_challenge_cycle[:resolved]).to eq(1)
+      expect(verdicts.first.outcome).to eq('incorrect')
+    end
+  end
+
   it 'ignores supplied conclusions, unrelated delivery outcomes and repeated attempts to review its own work' do
     other = Array.new(2) { failure(tenant_id: 'another') }
     2.times { delivery(route: review_route, status: 'task.failed') }
