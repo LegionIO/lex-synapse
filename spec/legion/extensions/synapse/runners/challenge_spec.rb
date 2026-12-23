@@ -402,6 +402,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
     %w[HIGH CRITICAL].each do |tier|
       it "defers #{tier} proposals when the scheduled cycle has no reviewer" do
         synapse.update(blast_radius: tier)
+        expect(runner.log).not_to receive(:unknown)
         proposal
         expect(runner.run_challenge_cycle).to include(deferred: 1, applied: 0, challenged: 0)
         expect(runner.log).to have_received(:warn).with(/decision=deferred reason=reviewer_unavailable attempts=1/)
@@ -439,10 +440,12 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
         def self.chat(**) = nil
       end
       stub_const('Legion::LLM', llm)
-      expect(llm).to receive(:chat).with(hash_including(message: include('JSON object')))
-                                   .and_return(Struct.new(:content).new('{"verdict":"support","reasoning":"sound"}'))
-      proposal
       actor = Legion::Extensions::Synapse::Actor::Challenge.allocate
+      expect(actor.log).to receive(:unknown).with(
+        /\Aaction=gaia_llm_call source=lex-synapse operation=llm_challenge api=transform input_bytes=\d+ synapse_id=#{synapse.id} proposal_id=#{proposal.id}\z/
+      ).once.ordered
+      expect(llm).to receive(:chat).with(hash_including(message: include('JSON object')))
+                                   .once.ordered.and_return(Struct.new(:content).new('{"verdict":"support","reasoning":"sound"}'))
       result = actor.public_send(actor.runner_function, **actor.args)
       expect(result).to include(applied: 1, deferred: 0)
       expect(proposal.refresh.status).to eq('applied')
@@ -465,6 +468,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
     end
 
     it 'persists exponential retry backoff and expires repeated reviewer failures' do
+      expect(runner.log).to receive(:unknown).with(/operation=llm_challenge api=transform/).exactly(3).times
       allow(transformer).to receive(:transform).and_return(success: true, result: 'unparseable')
       runner.challenge_proposal(proposal_id: proposal.id, transformer_client: transformer)
       expect(proposal.refresh.review_attempts).to eq(1)
@@ -498,6 +502,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
 
     it 'preserves lower-impact automatic application without an LLM review' do
       synapse.update(blast_radius: 'LOW')
+      expect(runner.log).not_to receive(:unknown)
       proposal
       expect(runner.run_challenge_cycle).to include(applied: 1, deferred: 0)
     end

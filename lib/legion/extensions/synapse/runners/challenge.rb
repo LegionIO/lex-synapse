@@ -290,6 +290,8 @@ module Legion
             prompt = build_challenge_prompt(proposal, synapse)
             engine_options = settings[:challenge][:llm_engine_options]
 
+            log.unknown('action=gaia_llm_call source=lex-synapse operation=llm_challenge api=transform ' \
+                        "input_bytes=#{prompt.bytesize} synapse_id=#{synapse.id} proposal_id=#{proposal.id}")
             result = transformer_client.transform(
               transformation: prompt, payload: {}, engine: :llm, engine_options: engine_options
             )

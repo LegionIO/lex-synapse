@@ -2,6 +2,7 @@
 
 ## [0.4.42] - 2026-12-22
 ### Added
+- Emit a purple `gaia_llm_call` log entry before each explicit LLM transform, reactive proposal or model review request. Include operation names and input sizes without prompt or payload contents.
 - Trace routing decisions, confidence updates, actor schedules and verified human feedback with native Legion Logging.
 - Report evaluation and downstream task outcomes separately, including elapsed times. Distinguish deferred reviews, applied proposals and confirmed Apollo publications.
 - Warn when a required client is unavailable, a signal cannot be correlated or a review expires. Preserve the active logging context and existing return values.

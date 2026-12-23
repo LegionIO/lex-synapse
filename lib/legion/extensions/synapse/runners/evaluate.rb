@@ -127,10 +127,17 @@ module Legion
             return { success: false, result: payload, unavailable: true, error: 'transformer unavailable' } unless transformer_client
 
             transform_def = Legion::JSON.load(synapse.transform)
+            template = transform_def[:template] || transform_def[:transformation]
+            engine = transform_def[:engine]&.to_sym
+            if engine == :llm
+              size = " input_bytes=#{template.bytesize}" if template.is_a?(String)
+              fields = " payload_fields=#{payload.size}" if payload.is_a?(Hash)
+              log.unknown("action=gaia_llm_call source=lex-synapse operation=run_transform api=transform#{size} synapse_id=#{synapse.id}#{fields}")
+            end
             result = transformer_client.transform(
-              transformation: transform_def[:template] || transform_def[:transformation],
+              transformation: template,
               payload:        payload,
-              engine:         transform_def[:engine]&.to_sym,
+              engine:         engine,
               schema:         transform_def[:schema]
             )
 

@@ -100,7 +100,7 @@ module Legion
             target_schema = lookup_target_schema(synapse)
             prompt = build_transform_prompt(source_schema, target_schema)
 
-            llm_result = call_llm(transformer_client, prompt)
+            llm_result = call_llm(transformer_client: transformer_client, prompt: prompt, operation: __method__, synapse_id: synapse.id)
             create_proposal(
               synapse: synapse, signal_id: signal_id, proposal_type: 'llm_transform',
               trigger: 'reactive',
@@ -116,7 +116,7 @@ module Legion
             errors = transform_result[:error]
             prompt = build_fix_prompt(current_transform, source_schema, errors)
 
-            llm_result = call_llm(transformer_client, prompt)
+            llm_result = call_llm(transformer_client: transformer_client, prompt: prompt, operation: __method__, synapse_id: synapse.id)
             create_proposal(
               synapse: synapse, signal_id: signal_id, proposal_type: 'transform_mutation',
               trigger: 'reactive',
@@ -138,7 +138,7 @@ module Legion
             recent_failures = [failures, context_limit].min
             prompt = build_attention_prompt(synapse.attention, payload, recent_failures)
 
-            llm_result = call_llm(transformer_client, prompt)
+            llm_result = call_llm(transformer_client: transformer_client, prompt: prompt, operation: __method__, synapse_id: synapse.id)
             create_proposal(
               synapse: synapse, signal_id: signal_id, proposal_type: 'attention_mutation',
               trigger: 'reactive',
@@ -232,11 +232,13 @@ module Legion
             proposal
           end
 
-          def call_llm(transformer_client, prompt)
+          def call_llm(transformer_client:, prompt:, operation:, synapse_id:, **)
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             return { output: nil } unless transformer_client
 
             engine_options = settings[:proposals][:llm_engine_options]
+            log.unknown("action=gaia_llm_call source=lex-synapse operation=#{operation} api=transform " \
+                        "input_bytes=#{prompt.bytesize} synapse_id=#{synapse_id}")
             result = transformer_client.transform(
               transformation: prompt, payload: {}, engine: :llm, engine_options: engine_options
             )

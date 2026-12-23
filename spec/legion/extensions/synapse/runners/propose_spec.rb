@@ -41,6 +41,18 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
 
   describe '#propose_reactive' do
     context 'when synapse has no transform template' do
+      it 'announces one template request before calling the injected transformer' do
+        expect(proposer.log).to receive(:unknown).with(
+          /\Aaction=gaia_llm_call source=lex-synapse operation=propose_llm_transform api=transform input_bytes=\d+ synapse_id=#{synapse.id}\z/
+        ).once.ordered
+        expect(transformer_client).to receive(:transform).with(hash_including(engine: :llm)).once.ordered.and_return(success: true, result: {})
+
+        proposer.propose_reactive(
+          synapse: synapse, payload: { foo: 'bar' }, signal_id: signal.id,
+          attention_result: { passed: true }, transform_result: { success: true }, transformer_client: transformer_client
+        )
+      end
+
       it 'creates an llm_transform proposal' do
         expect do
           proposer.propose_reactive(
@@ -96,6 +108,9 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
       before { synapse.update(transform: '{"template":"bad","engine":"erb"}') }
 
       it 'creates a transform_mutation proposal' do
+        expect(proposer.log).to receive(:unknown).with(
+          /\Aaction=gaia_llm_call source=lex-synapse operation=propose_transform_fix api=transform input_bytes=\d+ synapse_id=#{synapse.id}\z/
+        ).once
         proposer.propose_reactive(
           synapse: synapse, payload: { foo: 'bar' }, signal_id: signal.id,
           attention_result: { passed: true },
@@ -120,6 +135,9 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
 
       it 'separates the failure trigger from the count shared with a reviewer' do
         synapse.update(transform: '{"template":"existing"}')
+        expect(proposer.log).to receive(:unknown).with(
+          /\Aaction=gaia_llm_call source=lex-synapse operation=propose_attention_adjustment api=transform input_bytes=\d+ synapse_id=#{synapse.id}\z/
+        ).once
         propose = lambda do
           proposer.propose_reactive(
             synapse: synapse, payload: {}, signal_id: signal.id,
@@ -156,6 +174,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
       end
 
       it 'creates no proposals' do
+        expect(proposer.log).not_to receive(:unknown)
         expect do
           proposer.propose_reactive(
             synapse: synapse, payload: {}, signal_id: signal.id,
@@ -168,6 +187,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
 
     context 'when transformer_client is nil' do
       it 'skips LLM proposals gracefully' do
+        expect(proposer.log).not_to receive(:unknown)
         result = proposer.propose_reactive(
           synapse: synapse, payload: {}, signal_id: signal.id,
           attention_result: { passed: true }, transform_result: { success: true, result: {} },
@@ -319,15 +339,18 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
   end
 
   describe 'runtime exception reporting' do
+    let(:request) { { transformer_client: transformer_client, prompt: 'prompt', operation: :propose_llm_transform, synapse_id: synapse.id } }
+
     it 'reports provider failures with operation context' do
       allow(transformer_client).to receive(:transform).and_raise(IOError, 'provider unavailable')
+      expect(proposer.log).to receive(:unknown).with(/operation=propose_llm_transform api=transform input_bytes=6 /).once
       expect(proposer).to receive(:handle_exception).with(instance_of(IOError), level: :warn, operation: :proposal_llm)
-      expect(proposer.send(:call_llm, transformer_client, 'prompt')).to eq(output: nil)
+      expect(proposer.send(:call_llm, **request)).to eq(output: nil)
     end
 
     it 'propagates programming errors' do
       allow(transformer_client).to receive(:transform).and_raise(NoMethodError, 'invalid call')
-      expect { proposer.send(:call_llm, transformer_client, 'prompt') }.to raise_error(NoMethodError)
+      expect { proposer.send(:call_llm, **request) }.to raise_error(NoMethodError)
     end
   end
 

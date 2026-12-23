@@ -44,6 +44,8 @@ Use Legion Logging to follow a routing decision through evaluation, signal attac
 
 Debug records describe thresholds, scheduled checks, confidence choices and duplicate outcomes. Warnings identify unavailable clients, missing correlations and delayed or expired reviews. Promotion reports count confirmed and submitted patterns separately.
 
+Filter for `action=gaia_llm_call source=lex-synapse` to see when Synapse requests the LLM engine from its transformer client. Each purple `log.unknown` entry records the operation, synapse ID and prompt or template size in bytes when the input is a string. These entries count client calls, including proposal generation and review. Retries inside the transformer do not add Synapse entries. The entries omit prompt and payload contents.
+
 ## Architecture
 
 ### Three-Layer Model
