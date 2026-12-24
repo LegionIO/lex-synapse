@@ -162,11 +162,11 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
 
       before { review_route }
 
-      def reference_event(number:, issue: nil, reopened: nil, occurred_at: merged_at, repository: 'Example/widgets')
-        source = "github:#{repository}:#{number == 1 ? 'issue' : 'pull'}:#{number}"
-        revision = number == 1 ? (reopened || opened_at) : number.to_s(16).rjust(40, '0')
+      def reference_event(number:, issue: nil, reopened: nil, occurred_at: merged_at, repository: 'Example/widgets', open_issue: number == 1)
+        source = "github:#{repository}:#{open_issue ? 'issue' : 'pull'}:#{number}"
+        revision = open_issue ? (reopened || opened_at) : number.to_s(16).rjust(40, '0')
         event = { source: 'github', repository: repository, number: number, source_id: source, revision: revision, event_id: "#{source}:#{revision}" }
-        return event.merge(state: 'OPEN', kind: 'open_issue', occurred_at: revision, created_at: opened_at, reopened_at: reopened) if number == 1
+        return event.merge(state: 'OPEN', kind: 'open_issue', occurred_at: revision, created_at: opened_at, reopened_at: reopened) if open_issue
 
         closer = { repository: repository, number: number, sha: revision, at: closed_at }
         entry = { number: issue, state: 'CLOSED', state_reason: 'COMPLETED', created_at: opened_at, closed_at: closed_at, closer: closer }
@@ -279,6 +279,24 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
           end
         end
         expect(issue_rows.map { |row| row[:repository] }).to match_array(repositories)
+      end
+
+      it 'drains distinct open issues after a busy intake without grading previously known results' do
+        Legion::Settings.with_overlay(extensions: { synapse: { proposals: { max_per_run: 1 } } }) do
+          first = record_reference(number: 1)
+          record_reference(number: 4, open_issue: true)
+          revised = record_reference(number: 4, open_issue: true, reopened: '2023-01-02T00:00:00Z')
+          record_reference(number: 5, open_issue: true)
+          record_reference(number: 6, issue: 5)
+          3.times { expect(Legion::Extensions::Synapse::Client.new.run_challenge_cycle).to include(challenged: 1, resolved: 0) }
+          expect(client.run_challenge_cycle).to include(challenged: 0, resolved: 0)
+          open_rows = issue_rows.select { |row| row[:basis] == 'observed_issue' }
+          expect(open_rows.map { |row| row[:source_task_id] }).to contain_exactly(first.id, revised.id)
+          expect(issue_rows).to all(include(eligible_reference: false))
+          later = record_reference(number: 7, issue: 1)
+          expect(client.run_challenge_cycle).to include(challenged: 0, resolved: 1)
+          expect(issue_rows.select { |row| row[:eligible_reference] }).to contain_exactly(include(issue_number: 1, task_id: later.id))
+        end
       end
 
       it 'keeps the newer verified reference visible when older historical jobs arrive later' do

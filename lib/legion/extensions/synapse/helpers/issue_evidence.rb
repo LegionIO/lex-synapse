@@ -21,9 +21,12 @@ module Legion
             @targets = @changes.group_by { |row| question_for(change: row) }
           end
 
-          def candidates(**)
-            issue = @latest.values.max_by { |row| row[:signal_id] }
-            issue = nil if issue && @changes.any? { |item| matches?(issue: issue, change: item) }
+          def candidates(claimed: [], **)
+            # Keep one current revision per issue. Work left after a busy
+            # poll remains eligible on later cycles, in delivery order.
+            issue = @latest.values.sort_by { |row| row[:signal_id] }.find do |row|
+              !claimed.include?(row[:signal_id]) && @changes.none? { |item| matches?(issue: row, change: item) }
+            end
             sample = @changes.reverse_each.find { |item| decision(change: item) }
             [issue, sample].compact
           end

@@ -91,7 +91,8 @@ module Legion
           # repositories. Existing proposals carry this order across restarts.
           def candidates
             last = @proposals.to_h { |proposal| [scope(row: @observations.fetch(proposal.signal_id)), proposal.id] }
-            @groups.values.flat_map(&:candidates).sort_by { |row| [last.fetch(scope(row: row), 0), row[:signal_id]] }
+            available = @groups.values.flat_map { |group| group.candidates(claimed: @claimed) }
+            available.sort_by { |row| [last.fetch(scope(row: row), 0), row[:signal_id]] }
           end
 
           def load_records(rows:)

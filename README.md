@@ -440,7 +440,9 @@ Eval 0.3.18 or later also orders backfilled results by source time.
 Set `extensions.synapse.workflow_review.issue_references` to `false` to
 suspend these questions and reads. The normal observation window, proactive
 proposal limit and challenge budget apply. When the budget fills, repositories
-that have waited longest get priority. The reader checks up to
+that have waited longest get priority. Within a repository the next cycle
+takes the oldest waiting issue, using its latest revision and skipping
+issues with an already observed matching merge. The reader checks up to
 `workflow_review.issue_scan_limit` recent deliveries and presents newer source
 events first. Once support leaves that window it cannot authorize a reference.
 
