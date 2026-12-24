@@ -451,6 +451,12 @@ issues with an already observed matching merge. The reader checks up to
 `workflow_review.issue_scan_limit` recent deliveries and presents newer source
 events first. Once support leaves that window it cannot authorize a reference.
 
+On PostgreSQL with `SKIP LOCKED` support, a signal's foreign-key check can
+proceed while a reviewer reserves the route. If another writer owns the
+route, the timer leaves the remaining questions and grades for its next
+scheduled cycle. It checks the current route and source records again
+before writing a proposal or grade.
+
 Use `legionio workflow github-eval --history --json` on a host with reference
 history support. From a connected host, the public client reads the same
 configured tenant and returns no issue or pull-request text.

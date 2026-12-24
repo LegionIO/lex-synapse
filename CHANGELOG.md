@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.47] - 2026-12-24
+### Fixed
+- Allow PostgreSQL signal inserts during issue reviews. Leave questions and grades on a busy route for the next Challenge cycle without recording a partial decision.
+
 ## [0.4.46] - 2026-12-24
 ### Fixed
 - Respect the active host role and Synapse settings before evaluating a relationship or crediting a task. Reject stale model bindings during a database change and keep an already correlated signal pending until its owner is available.

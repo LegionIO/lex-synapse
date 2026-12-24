@@ -59,7 +59,11 @@ module Legion
               break if result[:resolved] >= grade_limit
               next unless proposal.status == 'pending'
 
-              result[:resolved] += 1 if resolve(proposal: proposal)
+              outcome = resolve(proposal: proposal)
+              # All observations in this cycle belong to the same enrolled route.
+              return result if outcome == :route_unavailable
+
+              result[:resolved] += 1 if outcome
             end
             return result unless issue_limit.positive?
 
@@ -67,7 +71,10 @@ module Legion
               break if result[:challenged] >= issue_limit
               next if @claimed.include?(source[:signal_id])
 
-              result[:challenged] += 1 if issue(source: source)
+              outcome = issue(source: source)
+              break if outcome == :route_unavailable
+
+              result[:challenged] += 1 if outcome
             end
             result
           end
@@ -124,9 +131,20 @@ module Legion
             model = Legion::Data::Model::Synapse::Synapse
             options = model.db.database_type == :sqlite ? { mode: :immediate } : {}
             model.db.transaction(savepoint: true, **options) do
-              route = model.where(id: source[:synapse_id], relationship_id: source[:relationship_id],
-                                  version: source[:version], status: 'active').for_update.first
-              next false unless route && current?(source: source)
+              records = model.where(id: source[:synapse_id], relationship_id: source[:relationship_id],
+                                    version: source[:version], status: 'active')
+              # PostgreSQL signal inserts hold a foreign-key reference to this route.
+              # Keep competing reviewers exclusive without blocking those writers.
+              route = if records.db.database_type == :postgres && records.supports_skip_locked?
+                        records.for_no_key_update.skip_locked.first
+                      else
+                        records.for_update.first
+                      end
+              unless route
+                log.debug { "issue_review action=defer reason=route_unavailable synapse_id=#{source[:synapse_id]}" }
+                next :route_unavailable
+              end
+              next false unless current?(source: source)
 
               yield route
             end

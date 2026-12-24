@@ -201,6 +201,51 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
         Legion::Extensions::Synapse::Client.new.issue_reviews(tenant_id: tenant, limit: 20).fetch(:reviews)
       end
 
+      # Keep receipt validation and the normal runner on SQLite. Only the
+      # contended route selection needs PostgreSQL's SQL generation.
+      def cycle_with_busy_route
+        model = Legion::Data::Model::Synapse::Synapse
+        filters = { id: route.id, relationship_id: route.relationship_id, version: route.version, status: 'active' }
+        postgres = Sequel.mock(host: :postgres, server_version: 170_000)
+        selection = postgres.from(model.table_name).where(filters)
+        RSpec::Mocks.with_temporary_scope do
+          allow(model).to receive(:where).and_call_original
+          allow(model).to receive(:where).with(filters).and_return(selection)
+          client.run_challenge_cycle.tap do
+            expect(postgres.sqls.grep(/FOR .*UPDATE/)).to contain_exactly(a_string_including('FOR NO KEY UPDATE SKIP LOCKED'))
+          end
+        end
+      ensure
+        postgres&.disconnect
+      end
+
+      it 'leaves all questions on a busy route for the next cycle without claiming a vote' do
+        first = record_reference(number: 1)
+        second = record_reference(number: 1, repository: 'Example/second')
+        expect(cycle_with_busy_route).to include(challenged: 0, resolved: 0)
+        expect(proposals.count).to eq(0)
+        expect(verdicts.count).to eq(0)
+
+        expect(client.run_challenge_cycle).to include(challenged: 2, resolved: 0)
+        expect(issue_rows.map { |row| row[:source_task_id] }).to contain_exactly(first.id, second.id)
+        expect(client.run_challenge_cycle).to include(challenged: 0, resolved: 0)
+      end
+
+      it 'keeps a pending grade uncredited until the route is available and the same evidence is verified' do
+        question = record_reference(number: 1)
+        client.run_challenge_cycle
+        answer = record_reference(number: 2, issue: 1)
+        expect(cycle_with_busy_route).to include(challenged: 0, resolved: 0)
+        expect(issue_rows).to contain_exactly(include(source_task_id: question.id, status: 'pending', eligible_reference: false))
+        expect(verdicts.first.outcome).to be_nil
+
+        expect(client.run_challenge_cycle[:resolved]).to eq(1)
+        expect(issue_rows.select { |row| row[:eligible_reference] }).to contain_exactly(
+          include(source_task_id: question.id, task_id: answer.id, challenge_outcome: 'correct')
+        )
+        expect(client.run_challenge_cycle[:resolved]).to eq(0)
+      end
+
       it 'keeps open issues neutral and withdraws a verified reference on a later reopening' do
         opening = record_reference(number: 1)
         expect(client.run_challenge_cycle).to include(challenged: 1, resolved: 0)
