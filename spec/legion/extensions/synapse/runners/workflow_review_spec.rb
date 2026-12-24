@@ -109,11 +109,11 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
     Legion::Data::Model::Synapse::Synapse.first(relationship_id: edge.id)
   end
 
-  def delivery(route:, status:, tenant_id: tenant, **)
+  def delivery(route:, status:, tenant_id: tenant, parent: nil, **)
     target = Legion::Data::Model::Function[route.target_function_id]
     runner = Legion::Data::Model::Runner[target.runner_id]
     receipt = Legion::JSON.dump({ success: true, status: 'ready' }) if target.name == 'review_workflow'
-    parent = tasks.create(function_id: route.source_function_id, status: 'task.completed', tenant_id: tenant_id, results: receipt)
+    parent ||= tasks.create(function_id: route.source_function_id, status: 'task.completed', tenant_id: tenant_id, results: receipt)
     child = tasks.create(parent_id: parent.id, master_id: parent.id, function_id: target.id, relationship_id: route.relationship_id,
                          status: status, tenant_id: tenant_id, payload: 'unused task input')
     outcome = { 'task.failed' => 'failed', 'task.exception' => 'failed', 'task.completed' => 'success' }[status]
@@ -1328,6 +1328,80 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
     expect(entry).to include(challenge_id: verdicts.first.id, predicted_outcome: 'failed')
     expect(entry.keys).not_to include(:observed_outcome, :challenge_outcome)
     expect(verdicts.first.outcome).to be_nil
+  end
+
+  context 'when late children establish another failure streak before the first independent answer' do
+    def parent_task
+      tasks.create(function_id: workflow.source_function_id, status: 'task.completed', tenant_id: tenant)
+    end
+
+    def overlap
+      2.times { failure }
+      older = Array.new(3) { parent_task }
+      commit_review(job: review, result: assess)
+      expect(client.run_challenge_cycle).to include(challenged: 1, resolved: 0)
+      between = parent_task
+      delivery(route: workflow, status: 'task.completed', parent: older.shift)
+      older.each { |parent| delivery(route: workflow, status: 'task.failed', parent: parent) }
+      later = delivery(route: review_route, status: 'task.queued')
+      commit_review(job: later, result: assess(job: later))
+      expect(client.run_challenge_cycle).to include(challenged: 1, resolved: 0)
+      between
+    end
+
+    it 'gives a shared future delivery to the later question only and never counts it twice after restart' do
+      overlap
+      answer = delivery(route: workflow, status: 'task.completed')
+      expect(client.run_challenge_cycle[:resolved]).to eq(1)
+      expect(verdicts.order(:id).select_map(:outcome)).to eq([nil, 'incorrect'])
+      expect(proposals.order(:id).select_map(:status)).to eq(%w[expired challenged])
+      expect(client.challenger_stats).to include(total: 1, correct: 0, by_type: { 'workflow' => 1 })
+      follow_up = delivery(route: review_route, status: 'task.queued')
+      commit_review(job: follow_up, result: assess(job: follow_up))
+      expect(history[:recoveries]).to contain_exactly(include(challenge_id: verdicts.order(:id).last.id, observed_outcome: 'success',
+                                                              recovery_id: answer[:task].id))
+      delivery(route: workflow, status: 'task.completed')
+      expect(Legion::Extensions::Synapse::Client.new.run_challenge_cycle).to include(challenged: 0, resolved: 0)
+      expect(verdicts.order(:id).select_map(:outcome)).to eq([nil, 'incorrect'])
+    end
+
+    it 'preserves a separate earlier answer when only the first question can use its parent' do
+      between = overlap
+      first = delivery(route: workflow, status: 'task.failed', parent: between)
+      second = delivery(route: workflow, status: 'task.completed')
+      expect(client.run_challenge_cycle[:resolved]).to eq(2)
+      expect(verdicts.order(:id).select_map(:outcome)).to eq(%w[correct incorrect])
+      recorded = proposals.order(:id).select_map(:output).map { |value| Legion::JSON.load(value).dig(:observation, :task_id) }
+      expect(recorded).to eq([first[:task].id, second[:task].id])
+    end
+
+    it 'withholds both grades while the later question has an unreadable boundary' do
+      overlap
+      delivery(route: workflow, status: 'task.completed')
+      latest = proposals.order(:id).last
+      original = latest.inputs
+      ['{', '{}', Legion::JSON.dump(Legion::JSON.load(original).merge(after_task_id: 0))].each do |invalid|
+        latest.update(inputs: invalid)
+        expect(client.run_challenge_cycle).to include(challenged: 0, resolved: 0)
+        expect(proposals.select_map(:status)).to eq(%w[pending pending])
+      end
+      latest.update(inputs: original)
+      expect(client.run_challenge_cycle[:resolved]).to eq(1)
+      expect(verdicts.order(:id).select_map(:outcome)).to eq([nil, 'incorrect'])
+    end
+
+    it 'keeps independent questions on the same relationship separate across tenants' do
+      [tenant, 'other'].each do |scope|
+        2.times { failure(tenant_id: scope) }
+        issuing = delivery(route: review_route, status: 'task.queued', tenant_id: scope)
+        commit_review(job: issuing, result: assess(job: issuing))
+        expect(client.run_challenge_cycle).to include(challenged: 1, resolved: 0)
+      end
+      delivery(route: workflow, status: 'task.completed')
+      failure(tenant_id: 'other')
+      expect(client.run_challenge_cycle[:resolved]).to eq(2)
+      expect(verdicts.order(:id).select_map(:outcome)).to eq(%w[incorrect correct])
+    end
   end
 
   it 'keeps a recorded grade but never substitutes another matching failure when the graded delivery is withdrawn' do

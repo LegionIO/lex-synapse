@@ -224,18 +224,24 @@ module Legion
             end
           end
 
-          # Sliding a bounded history window past the start of a streak must
-          # not produce a second prediction without an intervening recovery.
-          def prior_review(entry:, tenant_id:, verify: false, **)
+          def workflow_proposals(synapse_id:, tenant_id:, repository: nil, **)
             proposals = Sequel[:synapse_proposals]
             signals = Sequel[:synapse_signals]
             candidates = Legion::Data::Model::Synapse::SynapseProposal.join(:synapse_signals, id: proposals[:signal_id])
                                                                       .join(:tasks, id: signals[:task_id])
-                                                                      .where(proposals[:synapse_id]     => entry[:synapse_id],
+                                                                      .where(proposals[:synapse_id]     => synapse_id,
+                                                                             signals[:synapse_id]       => synapse_id,
                                                                              proposals[:proposal_type]  => 'workflow_review',
                                                                              Sequel[:tasks][:tenant_id] => tenant_id)
-                                                                      .select_all(:synapse_proposals).reverse_order(proposals[:id])
-            previous = repository_scope(rows: candidates, repository: entry[:repository], tenant_id: tenant_id).first
+                                                                      .select_all(:synapse_proposals)
+            repository_scope(rows: candidates, repository: repository, tenant_id: tenant_id)
+          end
+
+          # Sliding a bounded history window past the start of a streak must
+          # not produce a second prediction without an intervening recovery.
+          def prior_review(entry:, tenant_id:, verify: false, **)
+            previous = workflow_proposals(synapse_id: entry[:synapse_id], repository: entry[:repository], tenant_id: tenant_id)
+                       .reverse_order(Sequel[:synapse_proposals][:id]).first
             return unless previous
             # The stored episode already owns its question even if the
             # question's inputs can no longer substantiate a public grade.
@@ -250,6 +256,7 @@ module Legion
               return unless inputs.slice(*fields) == entry.slice(*fields) && issuing_review?(inputs: inputs)
             end
 
+            signals = Sequel[:synapse_signals]
             successes = observations(tenant_id: tenant_id, repository: entry[:repository])
                         .where(signals[:synapse_id] => entry[:synapse_id], Sequel[:tasks][:status] => 'task.completed')
                         .where(signals[:id] > previous.signal_id).where(signals[:id] < entry[:episode_signal_id])

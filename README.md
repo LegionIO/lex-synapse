@@ -425,6 +425,13 @@ on the same route version to grade that prediction. A success disproves it.
 A failure confirms it. A skipped, cancelled or repeated task has no effect.
 New forecasts require both the parent and child to arrive after the prediction.
 
+Late children of earlier parents can end one streak and begin another before
+either question has an independent answer. In 0.4.54 and later, a delivery
+that qualifies for both questions grades only the newer one. The older
+question expires without a grade. A separate answer from a parent known to
+the later question can still grade the earlier one. A missing or inconsistent
+boundary defers grading until Synapse can verify the evidence.
+
 On Synapse 0.4.52 or later, findings in `checks` and `recoveries` can include
 these fields alongside the proposal and challenge IDs.
 

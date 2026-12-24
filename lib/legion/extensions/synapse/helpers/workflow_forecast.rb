@@ -98,6 +98,28 @@ module Legion
             @output[:prediction] == outcome ? 'correct' : 'incorrect'
           end
 
+          # Late children can end one streak and start another while their
+          # parents predate the first question. Keep a delivery for the older
+          # forecast if its parent or signal was already known to the next one.
+          def eligibility(signal:)
+            proposals = Sequel[:synapse_proposals]
+            later = @review.workflow_proposals(synapse_id: @proposal.synapse_id, tenant_id: @inputs[:tenant_id], repository: @inputs[:repository])
+                           .where(proposals[:id] > @proposal.id).where(proposals[:signal_id] < signal[:signal_id]).order(proposals[:id]).first
+            return :eligible unless later
+
+            inputs = json_load(later.inputs) if later.inputs.is_a?(String)
+            scope = %i[synapse_id relationship_id version tenant_id repository]
+            return :unverified unless inputs.is_a?(Hash) && inputs.slice(*scope) == @inputs.slice(*scope)
+            return :unverified unless inputs[:episode_signal_id] == later.signal_id && @review.issuing_review?(inputs: inputs)
+            return :eligible if signal[:signal_id] <= inputs[:through_signal_id]
+            return :superseded unless inputs.key?(:after_task_id)
+
+            signal.values_at(:task_id, :parent_id).all? { |id| id > inputs[:after_task_id] } ? :superseded : :eligible
+          rescue Legion::JSON::ParseError => e
+            handle_exception(e, level: :warn, operation: :read_later_workflow_forecast, proposal_id: later.id)
+            :unverified
+          end
+
           def observed_outcome(vote:)
             return unless @proposal.status == 'challenged'
 
@@ -133,12 +155,21 @@ module Legion
             @proposal.db.transaction(savepoint: true, **options) do
               identifiers = @proposal.values.slice(:id, :synapse_id, :signal_id, :proposal_type, :trigger, :inputs, :output, :status, :challenge_state)
               owned = Legion::Data::Model::Synapse::SynapseProposal.where(identifiers)
-              now = Time.now
-              next false if owned.update(status: 'challenged', reviewed_at: now, next_review_at: nil, output: json_dump(output)).zero?
+              next false unless owned.for_update.first
 
               # A competing worker can withdraw a task while we wait for
               # this proposal. Check both sides again under the claim.
-              raise Sequel::Rollback unless @review.issuing_review?(inputs: @inputs) && delivery(signal_id: signal[:signal_id]) == signal
+              next false unless @review.issuing_review?(inputs: @inputs) && delivery(signal_id: signal[:signal_id]) == signal
+
+              now = Time.now
+              case eligibility(signal: signal)
+              when :unverified then next false
+              when :superseded
+                owned.update(status: 'expired', reviewed_at: now, next_review_at: nil)
+                log.info("workflow_review action=expire proposal_id=#{@proposal.id} reason=later_forecast")
+                next false
+              end
+              next false if owned.update(status: 'challenged', reviewed_at: now, next_review_at: nil, output: json_dump(output)).zero?
 
               target = Legion::Data::Model::Synapse::SynapseChallenge.where(id: vote.id, proposal_id: @proposal.id, challenger_type: 'workflow',
                                                                             verdict: 'support', outcome: nil, resolved_at: nil)

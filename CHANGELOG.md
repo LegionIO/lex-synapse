@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.54] - 2026-12-24
+### Fixed
+- Grade a shared future delivery once when late children create overlapping workflow forecasts. The later question owns that result. An earlier question can still use a separate answer that was already known to the later one.
+
 ## [0.4.53] - 2026-12-24
 ### Fixed
 - Enforce registered Tasker conditions and transformations at every confidence level. A low score no longer drops required arguments or bypasses an explicit condition.
