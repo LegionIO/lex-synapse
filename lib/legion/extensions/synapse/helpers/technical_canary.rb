@@ -66,6 +66,49 @@ module Legion
             end
 
             def measured_repository(row:, **)
+              event, verdict = receipt(row: row)
+              return unless event && confirmed?(event: event, verdict: verdict, status: row[:target_status])
+
+              event[:repository]
+            end
+
+            # A neutral open issue can support a question. It never supplies
+            # a passing or failing check. Raw descriptions stay in the source.
+            def issue_observation(row:, **)
+              event, verdict = receipt(row: row)
+              return unless event && matching_fields?(row: row, event: event, verdict: verdict)
+
+              fields = event.slice(:kind, :number, :repository, :event_id, :revision, :head_sha, :occurred_at,
+                                   :state, :state_reason, :created_at, :reopened_at, :issue_links, :closes)
+              row.slice(:tenant_id, :task_id, :parent_id, :signal_id, :relationship_id, :synapse_id, :version)
+                 .merge(fields, checks: verdict[:checks], verified: verdict[:verified], success: verdict[:success])
+            end
+
+            private
+
+            def matching_fields?(row:, event:, verdict:)
+              keys = %i[repository number kind revision occurred_at issue_links created_at state_reason reopened_at]
+              return false unless event.values_at(*keys) == verdict.values_at(*keys)
+              return false unless event[:event_id] == verdict[:event_id] && verdict[:evidence_id] == event[:event_id]
+              unless verdict[:status] == row[:target_status] && verdict[:case_id] == event[:source_id] && verdict[:candidate_id] == event[:revision]
+                return false
+              end
+
+              return neutral_observation?(event: event, verdict: verdict) if row[:downstream_outcome] == 'skipped'
+              return false unless event[:state] == 'MERGED' && event[:closes] == verdict[:closes]
+
+              row[:downstream_outcome] == (verdict[:success] ? 'success' : 'failed') &&
+                confirmed?(event: event, verdict: verdict, status: row[:target_status])
+            end
+
+            def neutral_observation?(event:, verdict:)
+              return false unless verdict[:status] == 'task.skipped' && verdict[:verified] == false && verdict[:score].nil?
+              return event[:state] == 'OPEN' && verdict[:reason] == 'open_issue' if event[:kind] == 'open_issue'
+
+              event[:state] == 'MERGED' && event[:closes] == verdict[:closes] && !event[:issue_links].nil?
+            end
+
+            def receipt(row:)
               return unless row[:relationship_type] == TYPE && row[:relationship_name] == NAME
               return unless row.values_at(:runner_class, :function) == [TARGET, 'evaluate_change']
               return unless row.values_at(:source_runner, :source_function) == [SOURCE, 'collect']
@@ -80,16 +123,14 @@ module Legion
               return unless key && key == row[:evaluation_key] && json_load(row[:canary_input]) == payload
 
               verdict = json_load(row[:canary_result])
-              return unless confirmed?(event: payload[:events].first, verdict: verdict, status: row[:target_status])
+              return unless verdict.is_a?(Hash)
               return unless row.values_at(:task_id, :parent_id, :relationship_id) == verdict.values_at(:task_id, :parent_id, :relationship_id)
 
-              payload[:repository]
+              [payload[:events].first, verdict]
             rescue Legion::JSON::ParseError => e
               handle_exception(e, level: :warn, operation: :verify_technical_result, task_id: row[:task_id])
               nil
             end
-
-            private
 
             def identity(payload:, tenant_id:)
               return unless payload.is_a?(Hash) && payload[:success] == true && payload[:repository].is_a?(String)
@@ -130,6 +171,7 @@ module Legion
 
               passed, failed, pending = counts
               return false unless pending.zero? && (passed + failed).positive?
+              return false if failed.zero? && counts.last.positive?
 
               verdict[:success] == failed.zero? && verdict[:score] == (verdict[:success] ? 1 : 0)
             end

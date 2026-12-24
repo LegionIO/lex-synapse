@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.45] - 2026-12-24
+### Added
+- Record review-only questions about independent issue resolutions on an enrolled GitHub → Eval route. The existing Challenge timer reserves evidence before the next change and grades the result once.
+- Read scoped evidence through `Client#issue_reviews`. Keep historical comparisons separate from predictions about future merges. Reopened issues withdraw the earlier reference.
+- Rotate repositories within the existing proposal budget. Use a bounded scan of 512 recent deliveries by default, retain intake order for grading and show the most recent source changes first.
+
 ## [0.4.44] - 2026-12-24
 ### Added
 - Measure the explicitly enrolled GitHub change evaluation route through Tasker. Keep one decision per tenant, repository and source revision across polls and restarts.

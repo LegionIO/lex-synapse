@@ -2,6 +2,7 @@
 
 require 'legion/extensions/synapse/helpers/proposals'
 require 'legion/extensions/synapse/helpers/workflow_review'
+require 'legion/extensions/synapse/helpers/issue_reviews'
 require 'legion/json/helper'
 require 'legion/logging/helper'
 require 'legion/settings/helper'
@@ -26,21 +27,30 @@ module Legion
             result = { challenged: 0, resolved: 0 }
             return result unless @review.available? && @review.review_route_id
 
-            result[:resolved] = resolve(limit: settings[:challenge][:max_per_cycle]) if settings[:challenge][:outcome_observation_window].positive?
-            limit = [limit, settings[:proposals][:max_per_run]].min
-            return result unless limit.positive? && Legion::Extensions::Synapse::Helpers::Proposals.proactive?
+            return result unless settings[:challenge][:outcome_observation_window].positive?
 
-            reports = @review.completed_reviews.limit(@sample).all.uniq { |row| row[:tenant_id] }
-            reports.each do |report|
-              @review.verified_report(row: report)[:checks].each do |finding|
-                result[:challenged] += 1 if propose(finding: finding, tenant_id: report[:tenant_id])
-                return result if result[:challenged] >= limit
-              end
-            end
-            result
+            budget = settings[:challenge][:max_per_cycle]
+            result[:resolved] = resolve(limit: budget)
+            allowance = Legion::Extensions::Synapse::Helpers::Proposals.proactive? ? [limit, settings[:proposals][:max_per_run]].min : 0
+            result[:challenged] = review_failures(limit: allowance) if allowance.positive?
+            issue_reviews = Legion::Extensions::Synapse::Helpers::IssueReviews.new(workflow: @review)
+            issues = issue_reviews.cycle(issue_limit: allowance - result[:challenged], grade_limit: budget - result[:resolved])
+            result.merge(issues) { |_key, workflow, issue| workflow + issue }
           end
 
           private
+
+          def review_failures(limit:)
+            challenged = 0
+            reports = @review.completed_reviews.limit(@sample).all.uniq { |row| row[:tenant_id] }
+            reports.each do |report|
+              @review.verified_report(row: report)[:checks].each do |finding|
+                challenged += 1 if propose(finding: finding, tenant_id: report[:tenant_id])
+                return challenged if challenged >= limit
+              end
+            end
+            challenged
+          end
 
           def propose(finding:, tenant_id:)
             model = Legion::Data::Model::Synapse::Synapse

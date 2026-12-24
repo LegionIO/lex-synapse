@@ -17,6 +17,7 @@ require 'legion/extensions/synapse/runners/blast_radius'
 require 'legion/extensions/synapse/runners/challenge'
 require 'legion/extensions/synapse/data'
 require 'legion/extensions/synapse/helpers/proposals'
+require 'legion/extensions/synapse/helpers/issue_reviews'
 
 module Legion
   module Extensions
@@ -66,6 +67,10 @@ module Legion
 
         def enroll_relationship(relationship_id:, **)
           Legion::Extensions::Synapse::Helpers::RelationshipWrapper.enroll(relationship_id: relationship_id)
+        end
+
+        def issue_reviews(tenant_id: nil, since: nil, limit: nil, **)
+          Legion::Extensions::Synapse::Helpers::IssueReviews.new.read(tenant_id: tenant_id, since: since, limit: limit)
         end
 
         def workflow_reviews(tenant_id: nil, limit: nil, since: nil, include_reviews: false, **)

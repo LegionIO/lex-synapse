@@ -151,6 +151,183 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
     end
     let(:integration) { Legion::Extensions::Synapse::Integration }
 
+    context 'with independently recorded issue evidence' do
+      let(:opened_at) { '2023-01-01T00:00:00Z' }
+      let(:merged_at) { '2023-01-03T00:00:00Z' }
+      let(:closed_at) { '2023-01-03T00:00:01Z' }
+
+      around do |example|
+        Legion::Settings.with_overlay(data: { tenant_id: tenant }) { example.run }
+      end
+
+      before { review_route }
+
+      def reference_event(number:, issue: nil, reopened: nil, occurred_at: merged_at, repository: 'Example/widgets')
+        source = "github:#{repository}:#{number == 1 ? 'issue' : 'pull'}:#{number}"
+        revision = number == 1 ? (reopened || opened_at) : number.to_s(16).rjust(40, '0')
+        event = { source: 'github', repository: repository, number: number, source_id: source, revision: revision, event_id: "#{source}:#{revision}" }
+        return event.merge(state: 'OPEN', kind: 'open_issue', occurred_at: revision, created_at: opened_at, reopened_at: reopened) if number == 1
+
+        closer = { repository: repository, number: number, sha: revision, at: closed_at }
+        entry = { number: issue, state: 'CLOSED', state_reason: 'COMPLETED', created_at: opened_at, closed_at: closed_at, closer: closer }
+        links = { truncated: false, observed_at: closed_at, issues: issue ? [entry] : [] }
+        event.merge(state: 'MERGED', kind: 'merged_pull_request', occurred_at: occurred_at, closes: [issue].compact, issue_links: links,
+                    head_sha: 'a' * 40, checks: { passed: 2, failed: 0, pending: 0, skipped: 0 })
+      end
+
+      def record_reference(**)
+        event = reference_event(**)
+        payload = { success: true, repository: event[:repository], events: [event] }
+        root = tasks.create(function_id: route.source_function_id, status: 'task.completed', tenant_id: tenant, results: Legion::JSON.dump(payload))
+        key = "task:#{root.id}:relationship:#{route.relationship_id}:child:0"
+        result = integration.evaluate_relationship(relationship_id: route.relationship_id, payload: payload, evaluation_key: key)
+        return unless result[:allowed]
+
+        measured = event[:state] == 'MERGED'
+        child = tasks.create(parent_id: root.id, master_id: root.id, relationship_id: route.relationship_id, function_id: route.target_function_id,
+                             function_args: root.results, tenant_id: tenant, status: measured ? 'task.completed' : 'task.skipped')
+        verdict = event.merge(task_id: child.id, parent_id: root.id, relationship_id: route.relationship_id,
+                              case_id: event[:source_id], candidate_id: event[:revision], evidence_id: event[:event_id],
+                              verified: measured, success: measured, score: measured ? 1.0 : nil, status: child.status)
+        verdict[:reason] = 'open_issue' unless measured
+        child.update(results: Legion::JSON.dump(verdict))
+        target = { task_id: child.id, runner_class: canary, function: 'evaluate_change' }
+        integration.attach_task(signal_id: result[:signal_id], **target)
+        integration.record_outcome(outcome: measured ? :success : :skipped, **target)
+        child
+      end
+
+      def issue_rows
+        Legion::Extensions::Synapse::Client.new.issue_reviews(tenant_id: tenant, limit: 20).fetch(:reviews)
+      end
+
+      it 'keeps open issues neutral and withdraws a verified reference on a later reopening' do
+        opening = record_reference(number: 1)
+        expect(client.run_challenge_cycle).to include(challenged: 1, resolved: 0)
+        issuance = issue_rows.first
+        expect(issuance).to include(source_task_id: opening.id, issue_number: 1, status: 'open', eligible_reference: false)
+        expect(route.refresh.confidence).to eq(0.7)
+        expect(client.issue_reviews(tenant_id: 'other')).to include(success: false, reviews: [])
+        event = record_reference(number: 2, issue: 1)
+        expect(issue_rows.first[:eligible_reference]).to be(false)
+        expect(client.run_challenge_cycle[:resolved]).to eq(1)
+        receipt = issue_rows.find { |row| row[:proposal_id] == issuance[:proposal_id] }
+        expect(receipt).to include(task_id: event.id, challenge_outcome: 'correct', issue_number: 1,
+                                   change_number: 2, eligible_reference: true, status: 'verified_closure', backfill: true)
+        expect(client.review_proposal(proposal_id: receipt[:proposal_id], status: 'applied')).to include(success: false)
+        expect(client.apply_proposal(proposal_id: receipt[:proposal_id])).to include(success: false)
+        record_reference(number: 1, reopened: '2023-01-06T00:00:00Z')
+        retained = issue_rows.find { |row| row[:proposal_id] == receipt[:proposal_id] }
+        expect(retained).to include(eligible_reference: false, status: 'reopened')
+        expect(verdicts[receipt[:challenge_id]].outcome).to eq('correct')
+        expect(route.refresh.version).to eq(1)
+      end
+
+      it 'tests reference availability using a new parent once, separately from delivery success' do
+        first = record_reference(number: 2)
+        expect(client.run_challenge_cycle).to include(challenged: 1, resolved: 0)
+        expect(record_reference(number: 2)).to be_nil
+        expect(client.run_challenge_cycle).to include(challenged: 0, resolved: 0)
+        held = record_reference(number: 3, issue: 4)
+        expect(client.run_challenge_cycle).to include(challenged: 1, resolved: 1)
+        expect(issue_rows).to include(include(basis: 'next_measurement', source_task_id: first.id, task_id: held.id, issue_number: 4,
+                                              prediction: 'insufficient', challenge_outcome: 'incorrect', eligible_reference: true))
+        2.times { expect(client.run_challenge_cycle).to include(challenged: 0, resolved: 0) }
+        expect(proposals.count).to eq(2)
+        expect(verdicts.count).to eq(2)
+        expect(client.report(synapse_id: route.id)).to include(failed_outcomes_24h: 0, successful_outcomes_24h: 2)
+        original = Legion::JSON.load(held.results)
+        held.update(results: Legion::JSON.dump(original.merge(issue_links: {})))
+        expect(issue_rows.none? { |row| row[:eligible_reference] }).to be(true)
+      end
+
+      it 'does not grade known results, a disabled source or a withdrawn claim' do
+        record_reference(number: 2)
+        record_reference(number: 3, issue: 4)
+        expect(client.run_challenge_cycle).to include(challenged: 1, resolved: 0)
+        expect(issue_rows.first).to include(eligible_reference: false, status: 'pending')
+        Legion::Settings.with_overlay(extensions: { synapse: { workflow_review: { issue_references: false } } }) do
+          expect(issue_rows).to be_empty
+          expect(client.run_challenge_cycle).to include(challenged: 0, resolved: 0)
+        end
+        record_reference(number: 5)
+        proposals.first.update(status: 'rejected')
+        expect(client.run_challenge_cycle[:resolved]).to eq(0)
+        expect(verdicts.order(:id).first.outcome).to be_nil
+        expect(issue_rows.none? { |row| row[:eligible_reference] }).to be(true)
+      end
+
+      it 'does not issue two reference forecasts or grade both on the same held-out change' do
+        record_reference(number: 2)
+        expect(client.run_challenge_cycle[:challenged]).to eq(1)
+        record_reference(number: 1)
+        expect(client.run_challenge_cycle[:challenged]).to eq(1)
+        linked = record_reference(number: 3, issue: 1)
+        expect(client.run_challenge_cycle).to include(challenged: 0, resolved: 1)
+        unlinked = record_reference(number: 4)
+        expect(client.run_challenge_cycle).to include(challenged: 1, resolved: 1)
+        decided = issue_rows.select { |row| row[:challenge_outcome] }
+        expect(decided.map { |row| row[:task_id] }).to contain_exactly(linked.id, unlinked.id)
+      end
+
+      it 'rotates equally active sources when there is room for one new question per pass' do
+        repositories = %w[Example/first Example/second Example/third]
+        Legion::Settings.with_overlay(extensions: { synapse: { proposals: { max_per_run: 1 } } }) do
+          3.times do |index|
+            repositories.each { |name| record_reference(number: index + 2, repository: name) }
+            expect(client.run_challenge_cycle[:challenged]).to eq(1)
+          end
+        end
+        expect(issue_rows.map { |row| row[:repository] }).to match_array(repositories)
+      end
+
+      it 'keeps the newer verified reference visible when older historical jobs arrive later' do
+        Legion::Settings.with_overlay(extensions: { synapse: { workflow_review: { history_limit: 2, issue_scan_limit: 8 } } }) do
+          original = record_reference(number: 2, occurred_at: '2023-01-02T00:00:00Z')
+          client.run_challenge_cycle
+          result = record_reference(number: 3, issue: 4)
+          client.run_challenge_cycle
+          3.times do |index|
+            record_reference(number: 5 + index, occurred_at: '2022-12-01T00:00:00Z')
+            client.run_challenge_cycle
+          end
+          receipt = client.issue_reviews(tenant_id: tenant, limit: 1).fetch(:reviews)
+          expect(receipt).to contain_exactly(include(source_task_id: original.id, task_id: result.id, eligible_reference: true, backfill: true))
+        end
+      end
+
+      it 'withdraws a superseded open revision before it can claim another result' do
+        record_reference(number: 1)
+        client.run_challenge_cycle
+        first = issue_rows.first
+        revised = record_reference(number: 1, reopened: '2023-01-02T00:00:00Z')
+        client.run_challenge_cycle
+        expect(issue_rows).to contain_exactly(include(source_task_id: revised.id, eligible_reference: false))
+        record_reference(number: 2, issue: 1)
+        expect(client.run_challenge_cycle[:resolved]).to eq(1)
+        expect(verdicts[first[:challenge_id]].outcome).to be_nil
+        expect(issue_rows.count { |row| row[:eligible_reference] }).to eq(1)
+      end
+
+      it 'rejects altered proposal evidence or votes without granting a new claim' do
+        source = record_reference(number: 2)
+        client.run_challenge_cycle
+        row = issue_rows.first
+        proposal = proposals[row[:proposal_id]]
+        original = proposal.inputs
+        proposal.update(inputs: Legion::JSON.dump(Legion::JSON.load(original).merge(issued_at: 1)))
+        expect(issue_rows).to be_empty
+        proposal.update(inputs: original)
+        vote = verdicts[row[:challenge_id]]
+        vote.update(verdict: 'abstain')
+        expect(issue_rows).to be_empty
+        vote.update(verdict: 'support')
+        source.update(cancelled_at: Time.now)
+        expect(issue_rows).to be_empty
+        expect(client.run_challenge_cycle).to include(challenged: 0, resolved: 0)
+      end
+    end
+
     def measurement(number:, tenant_id: tenant, success: true, repository: 'Example/widgets')
       source = "github:#{repository}:pull:#{number}"
       revision = number.to_s(16).rjust(40, '0')

@@ -163,6 +163,20 @@ module Legion
             row[:target_status] == 'task.completed' ? :success : :failed
           end
 
+          def issue_deliveries(**)
+            return unless @policy[:issue_references] == true && available? && review_route_id
+
+            canary = Legion::Extensions::Synapse::Helpers::TechnicalCanary
+            ids = Legion::Data::Model::Relationship.where(name: canary::NAME, relationship_type: canary::TYPE, active: true).limit(2).select_map(:id)
+            return unless ids.one?
+
+            route = Legion::Extensions::Synapse::Helpers::RelationshipWrapper.status(relationship_id: ids.first)
+            return unless route[:success] && route[:enrolled]
+
+            deliveries.where(Sequel[:synapse_signals][:synapse_id]         => route[:synapse_id],
+                             Sequel[:synapse_signals][:downstream_outcome] => %w[success failed skipped])
+          end
+
           # Sliding a bounded history window past the start of a streak must
           # not produce a second prediction without an intervening recovery.
           def prior_review(entry:, tenant_id:, **)

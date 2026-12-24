@@ -1,0 +1,276 @@
+# frozen_string_literal: true
+
+require 'legion/extensions/synapse/helpers/issue_evidence'
+require 'legion/extensions/synapse/helpers/workflow_review'
+require 'legion/json/helper'
+require 'legion/logging/helper'
+require 'legion/settings/helper'
+
+module Legion
+  module Extensions
+    module Synapse
+      module Helpers
+        # Forecasts concern the usefulness of a reference, never a person's
+        # preferences, a routing reward or authorization to apply a change.
+        class IssueReviews
+          include Legion::JSON::Helper
+          include Legion::Logging::Helper
+          include Legion::Settings::Helper
+
+          def initialize(workflow: Legion::Extensions::Synapse::Helpers::WorkflowReview.new, **)
+            @workflow = workflow
+            @policy = settings[:workflow_review]
+          end
+
+          def read(tenant_id:, limit:, since:, **)
+            raise ArgumentError, 'tenant_id must be a string or nil' unless valid_scope?(tenant_id: tenant_id)
+
+            # Data's tenant is optional. A nil tenant means unscoped jobs only.
+            return { success: false, reason: :invalid_scope, reviews: [] } unless tenant_id == Legion::Settings.dig(:data, :tenant_id)
+
+            rows = @workflow.issue_deliveries
+            return { success: false, reason: :unavailable, reviews: [] } unless rows
+
+            limit ||= @policy[:max_checks]
+            since ||= Time.now - @policy[:window_seconds]
+            raise ArgumentError, 'issue review limit must be a positive integer' unless limit.is_a?(Integer) && limit.positive?
+            raise ArgumentError, 'issue review cutoff must be a Time' unless since.is_a?(Time)
+
+            load_records(rows: rows.where(Sequel[:tasks][:tenant_id] => tenant_id))
+            reviews = @proposals.reverse_each.filter_map do |proposal|
+              next if (proposal.reviewed_at || proposal.created_at) < since
+
+              present(proposal: proposal)
+            end
+            log.debug { "issue_reviews proposals=#{@proposals.size} confirmed=#{reviews.count { |item| item[:eligible_reference] }}" }
+            { success: true, reviews: newest(reviews: reviews).first(limit) }
+          end
+
+          def cycle(issue_limit:, grade_limit:, **)
+            result = { challenged: 0, resolved: 0 }
+            rows = @workflow.issue_deliveries
+            return result unless rows
+
+            tenant = Legion::Settings.dig(:data, :tenant_id)
+            return result unless valid_scope?(tenant_id: tenant)
+
+            load_records(rows: rows.where(Sequel[:tasks][:tenant_id] => tenant))
+            @proposals.each do |proposal|
+              break if result[:resolved] >= grade_limit
+              next unless proposal.status == 'pending'
+
+              result[:resolved] += 1 if resolve(proposal: proposal)
+            end
+            return result unless issue_limit.positive?
+
+            candidates.each do |source|
+              break if result[:challenged] >= issue_limit
+              next if @claimed.include?(source[:signal_id])
+
+              result[:challenged] += 1 if issue(source: source)
+            end
+            result
+          end
+
+          private
+
+          def valid_scope?(tenant_id:)
+            tenant_id.nil? || (tenant_id.is_a?(String) && !tenant_id.strip.empty?)
+          end
+
+          # A backfill arrives newest-first. Admission uses actual arrival
+          # order. Readers need the most recent source changes first.
+          def newest(reviews:)
+            reviews.sort_by do |item|
+              source = @observations.fetch(item[:source_signal_id])
+              [item[:merged_at] || source[:occurred_at], item[:challenge_outcome] ? 1 : 0, item[:challenge_id]]
+            end.reverse
+          end
+
+          # A fixed poll order must not give every slot to the same few
+          # repositories. Existing proposals carry this order across restarts.
+          def candidates
+            last = @proposals.to_h { |proposal| [scope(row: @observations.fetch(proposal.signal_id)), proposal.id] }
+            @groups.values.flat_map(&:candidates).sort_by { |row| [last.fetch(scope(row: row), 0), row[:signal_id]] }
+          end
+
+          def load_records(rows:)
+            signals = Sequel[:synapse_signals]
+            size = @policy[:issue_scan_limit]
+            raise ArgumentError, 'workflow_review.issue_scan_limit must be a positive integer' unless size.is_a?(Integer) && size.positive?
+
+            entries = rows.reverse_order(signals[:id]).limit(size).all.filter_map do |row|
+              Legion::Extensions::Synapse::Helpers::TechnicalCanary.issue_observation(row: row)
+            end
+            @observations = entries.to_h { |row| [row[:signal_id], row] }
+            @groups = entries.group_by { |row| scope(row: row) }.transform_values do |group|
+              Legion::Extensions::Synapse::Helpers::IssueEvidence.new(observations: group)
+            end
+            @proposals = Legion::Data::Model::Synapse::SynapseProposal.where(
+              proposal_type: 'issue_reference', signal_id: @observations.keys
+            ).order(:id).limit(size).all
+            @claimed = @proposals.map(&:signal_id)
+            @votes = Legion::Data::Model::Synapse::SynapseChallenge.where(
+              proposal_id: @proposals.map(&:id), challenger_type: 'issue_reference'
+            ).all.group_by(&:proposal_id)
+          end
+
+          def scope(row:)
+            row.values_at(:tenant_id, :repository, :synapse_id, :version)
+          end
+
+          def transaction(source:, &)
+            model = Legion::Data::Model::Synapse::Synapse
+            options = model.db.database_type == :sqlite ? { mode: :immediate } : {}
+            model.db.transaction(savepoint: true, **options) do
+              route = model.where(id: source[:synapse_id], relationship_id: source[:relationship_id],
+                                  version: source[:version], status: 'active').for_update.first
+              next false unless route && current?(source: source)
+
+              yield route
+            end
+          end
+
+          def current?(source:)
+            row = @workflow.issue_deliveries&.where(Sequel[:synapse_signals][:id] => source[:signal_id])&.first
+            row && Legion::Extensions::Synapse::Helpers::TechnicalCanary.issue_observation(row: row) == source
+          end
+
+          def awaiting_measurement?(proposals:, source:)
+            return false unless source[:kind] == 'merged_pull_request'
+
+            anchors = @observations.values.filter_map do |row|
+              row[:signal_id] if row[:kind] == source[:kind] && scope(row: row) == scope(row: source)
+            end
+            proposals.where(status: 'pending', signal_id: anchors).any?
+          end
+
+          def issue(source:)
+            group = @groups.fetch(scope(row: source))
+            inputs = group.prediction(source: source)
+            return false unless inputs
+
+            transaction(source: source) do |route|
+              proposals = Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: route.id, proposal_type: 'issue_reference')
+              next false if proposals.where(signal_id: source[:signal_id]).any?
+              next false if awaiting_measurement?(proposals: proposals, source: source)
+
+              # Work already queued or accepted at reservation time cannot
+              # become evidence for a prediction about the next observation.
+              now = Time.now
+              inputs = inputs.merge(
+                source_task_id: source[:task_id], source_event_id: source[:event_id], version: route.version,
+                issued_at: now.to_i, through_signal_id: Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: route.id).max(:id),
+                after_task_id: Legion::Data::Model::Task.where(function_id: route.source_function_id, tenant_id: source[:tenant_id]).max(:id)
+              )
+              rationale = if inputs[:basis] == 'observed_issue'
+                            'Check the next merge linked to this open issue.'
+                          else
+                            'Test the last reference decision on the next unseen change.'
+                          end
+              proposal = Legion::Data::Model::Synapse::SynapseProposal.create(
+                synapse_id: route.id, signal_id: source[:signal_id], proposal_type: 'issue_reference',
+                trigger: 'proactive', status: 'pending', challenge_state: 'review_only', inputs: json_dump(inputs), created_at: now,
+                output: json_dump({ action: 'verify_reference' }), rationale: rationale
+              )
+              vote = Legion::Data::Model::Synapse::SynapseChallenge.create(
+                proposal_id: proposal.id, challenger_type: 'issue_reference', challenger_confidence: nil, verdict: 'support', created_at: now,
+                reasoning: "Prediction: #{inputs[:prediction]}. Require a verified closing event and passing checks on that pull request."
+              )
+              log.info("issue_review action=issue proposal_id=#{proposal.id} challenge_id=#{vote.id} source_task_id=#{source[:task_id]}")
+              true
+            end
+          end
+
+          def resolve(proposal:)
+            details = evidence(proposal: proposal)
+            return false unless details && details[:group].final?(result: details[:result])
+
+            source, result, inputs, vote = details.values_at(:source, :result, :inputs, :vote)
+            observed = result[:status] == 'verified_closure' ? 'usable' : 'insufficient'
+            grade = inputs[:prediction] == observed ? 'correct' : 'incorrect'
+            transaction(source: source) do
+              next false unless current?(source: @observations.fetch(result[:signal_id]))
+
+              owned = Legion::Data::Model::Synapse::SynapseProposal.where(
+                id: proposal.id, status: 'pending', challenge_state: 'review_only', inputs: proposal.inputs, output: proposal.output
+              )
+              now = Time.now
+              next false if owned.update(status: 'challenged', reviewed_at: now, output: json_dump(result)).zero?
+
+              target = Legion::Data::Model::Synapse::SynapseChallenge.where(id: vote.id, proposal_id: proposal.id, outcome: nil)
+              raise Sequel::Rollback unless target.update(outcome: grade, resolved_at: now) == 1
+
+              log.info("issue_review action=grade proposal_id=#{proposal.id} challenge_id=#{vote.id} task_id=#{result[:task_id]} " \
+                       "status=#{result[:status]} grade=#{grade} backfill=#{result[:backfill]}")
+              true
+            end
+          end
+
+          def evidence(proposal:)
+            return unless proposal.challenge_state == 'review_only' && %w[pending challenged].include?(proposal.status)
+
+            votes = @votes[proposal.id]
+            return unless votes&.one? && votes.first.verdict == 'support'
+
+            source = @observations.fetch(proposal.signal_id)
+            group = @groups.fetch(scope(row: source))
+            return unless proposal.inputs.is_a?(String)
+
+            inputs = json_load(proposal.inputs)
+            return unless matching?(source: source, group: group, proposal: proposal, inputs: inputs)
+
+            result = group.next_result(source: source, inputs: inputs)
+            return unless persisted?(proposal: proposal, vote: votes.first, inputs: inputs, result: result)
+
+            { source: source, group: group, inputs: inputs, vote: votes.first, result: result }
+          rescue Legion::JSON::ParseError => e
+            handle_exception(e, level: :warn, operation: :read_issue_review, proposal_id: proposal.id)
+            nil
+          end
+
+          def matching?(source:, group:, proposal:, inputs:)
+            return false unless inputs.is_a?(Hash) && proposal.synapse_id == source[:synapse_id]
+            return false if proposal.status == 'pending' && group.superseded?(source: source)
+            return false unless inputs[:issued_at] == proposal.created_at.to_i
+            return false unless inputs.values_at(:source_task_id, :source_event_id, :version) == source.values_at(:task_id, :event_id, :version)
+            return false unless inputs.values_at(:issued_at, :through_signal_id, :after_task_id).all?(Integer)
+            return false if inputs[:through_signal_id] < proposal.signal_id || inputs[:after_task_id] < source[:parent_id]
+
+            inputs.slice(:basis, :prediction) == group.prediction(source: source)
+          end
+
+          def persisted?(proposal:, vote:, inputs:, result:)
+            return false unless proposal.output.is_a?(String)
+
+            output = json_load(proposal.output)
+            return vote.outcome.nil? && output == { action: 'verify_reference' } if proposal.status == 'pending'
+            return false unless vote.resolved_at && result && output == result
+
+            observed = result[:status] == 'verified_closure' ? 'usable' : 'insufficient'
+            vote.outcome == (inputs[:prediction] == observed ? 'correct' : 'incorrect')
+          end
+
+          def present(proposal:)
+            details = evidence(proposal: proposal)
+            return unless details
+
+            source, group, inputs, vote, result = details.values_at(:source, :group, :inputs, :vote, :result)
+            identified = inputs[:basis] == 'observed_issue'
+            summary = source.slice(:repository, :relationship_id, :synapse_id)
+                            .merge(inputs.slice(:basis, :prediction, :issued_at, :source_task_id))
+                            .merge(source_signal_id: source[:signal_id], source_parent_id: source[:parent_id], proposal_id: proposal.id,
+                                   challenge_id: vote.id, status: identified ? 'open' : 'pending', eligible_reference: false)
+            summary.merge!(issue_number: source[:number], issue_revision: source[:revision], issue_evidence_id: source[:event_id]) if identified
+            return summary unless result
+            return summary.merge(status: 'pending') if vote.outcome.nil? && group.final?(result: result)
+
+            status = group.current_status(result: result)
+            summary.merge(result, status: status, challenge_outcome: vote.outcome,
+                          eligible_reference: !vote.outcome.nil? && status == 'verified_closure').compact
+          end
+        end
+      end
+    end
+  end
+end

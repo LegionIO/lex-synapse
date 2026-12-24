@@ -179,6 +179,8 @@ to 60. `proposals.proactive_interval` defaults to 300. The reporting windows for
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `workflow_review.enabled` | true | Allow reviews on an explicitly installed ready-goal workflow. This creates no relationships by itself. |
+| `workflow_review.issue_references` | true | Allow review-only issue comparisons where both GAIA review and GitHub evaluation are enrolled. |
+| `workflow_review.issue_scan_limit` | 512 | Bound the recent delivery scan that validates issue references and their evidence. Must be a positive integer. |
 | `workflow_review.history_limit`, `workflow_review.window_seconds` | 256, 604800 | Bound the delivery sample and accepted age of evidence in seconds. |
 | `workflow_review.min_failures` | 2 | Require this many consecutive distinct failures on one route. Must fit in the history limit. |
 | `workflow_review.max_checks`, `workflow_review.citation_limit` | 5, 4 | Cap checks and recoveries separately and bound the failing task IDs cited by each finding. |
@@ -428,6 +430,58 @@ When a GAIA review runs, it groups these deliveries by tenant, route version
 and repository. A later passing change in that repository ends the streak.
 That result makes no claim about whether an earlier defect was repaired.
 Use `legionio workflow github-eval --disable` to stop this workflow.
+
+### Check a proposed issue reference
+
+With both review and GitHub evaluation enrolled, the existing Challenge timer
+can test whether a change is suitable as a reference for a future comparison.
+Use GitHub 0.3.10 and Eval 0.3.17 or later with closing event metadata.
+Eval 0.3.18 or later also orders backfilled results by source time.
+Set `extensions.synapse.workflow_review.issue_references` to `false` to
+suspend these questions and reads. The normal observation window, proactive
+proposal limit and challenge budget apply. When the budget fills, repositories
+that have waited longest get priority. The reader checks up to
+`workflow_review.issue_scan_limit` recent deliveries and presents newer source
+events first. Once support leaves that window it cannot authorize a reference.
+
+Use `legionio workflow github-eval --history --json` on a host with reference
+history support. From a connected host, the public client reads the same
+configured tenant and returns no issue or pull-request text.
+
+```ruby
+client = Legion::Extensions::Synapse::Client.new
+history = client.issue_reviews(tenant_id: Legion::Settings.dig(:data, :tenant_id), limit: 5)
+history[:reviews].map do |row|
+  row.slice(:repository, :issue_number, :change_number, :source_task_id, :task_id,
+            :source_signal_id, :signal_id, :proposal_id, :challenge_id, :status,
+            :prediction, :challenge_outcome, :eligible_reference, :backfill)
+end
+```
+
+Each `observed_issue` asks whether a subsequent merge explicitly linked to
+the recorded issue revision will close it and pass its required checks.
+Without a preceding issue, `next_measurement` uses the last complete change's
+reference eligibility as its provisional prediction for the next unseen
+independent measurement. The timer records the question before admitting a
+grade. A task that already existed when it did so cannot answer the question.
+Each comparison stays on one tenant, repository and version of the route.
+
+| Observation | What can be concluded |
+| --- | --- |
+| `open`, `pending` | An issue remains open or an independent measurement is pending. |
+| `unconfirmed` | A claim, truncated list or mismatched closing event cannot establish a usable reference. |
+| `no_reference` | A complete measured change has no matching GitHub closing reference. |
+| `rejected_checks` | The linked change has failed required checks. |
+| `reopened` | A later reopening withdraws eligibility. |
+| `verified_closure` | The closing event identifies the exact merge and the recorded required checks on its head passed. |
+
+Only an independently graded `verified_closure` can return
+`eligible_reference: true`. The grade measures the prediction. An incorrect
+prediction can still reveal a useful reference. A `backfill: true` grade
+compares historical inputs in the order this installation received them.
+It cannot establish a prediction made before the actual merge.
+These questions cannot modify routes, authorize a deployment or establish
+human satisfaction. A reference is evidence for a separate evaluation.
 
 ## Data Model
 
