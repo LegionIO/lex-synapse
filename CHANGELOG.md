@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.51] - 2026-12-24
+### Fixed
+- Preserve the observation time of a PostgreSQL signal across workers in different time zones. Use the same instant for review history, reporting and activity windows.
+- Count only complete idle hours through the earlier of application and database time. Keep a future checkpoint intact and defer a checkpoint that would lose its offset during the repeated fall hour. Read the latest signal with each active route in one query.
+
 ## [0.4.50] - 2026-12-24
 ### Fixed
 - Verify the committed ready-goal report before crediting delivery. Hold missing or inconsistent results without blocking the next recovery. A later matching failure can settle a held review once.

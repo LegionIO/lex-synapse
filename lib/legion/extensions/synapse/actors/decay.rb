@@ -43,18 +43,20 @@ module Legion
             rate = settings[:confidence][:decay_rate]
             Legion::Extensions::Synapse::Helpers::Confidence.validate_score!(name: :decay_rate, value: rate)
             decayed = 0
-            model.where(status: 'active').each do |synapse|
-              last_signal = signals.where(synapse_id: synapse.id).order(Sequel.desc(:created_at)).first&.created_at
-              idle_start = [synapse.created_at, last_signal, synapse.last_decay_at].compact.max
-              hours = ((now - idle_start) / 3600).floor
+            active_routes(model: model, signals: signals).each do |route|
+              if route[:database_now] && route.last_decay_at && route.last_decay_at > route[:database_now]
+                ahead = (route.last_decay_at - route[:database_now]).ceil
+                log.warn("decay deferred synapse_id=#{route.id} reason=future_checkpoint ahead_seconds=#{ahead}")
+                next
+              end
+
+              start = [route.created_at, route[:latest_signal], route.last_decay_at].compact.max
+              observed = [now, route[:database_now]].compact.min
+              hours = ((observed - start) / 3600).floor
               next unless hours.positive?
 
-              factor = rate**hours
-              recent_activity = signals.where(synapse_id: synapse.id).where { created_at > idle_start }
-              changed = model.where(id: synapse.id, status: 'active', last_decay_at: synapse.last_decay_at)
-                             .exclude(recent_activity.exists)
-                             .update(confidence: Sequel[:confidence] * factor, last_decay_at: idle_start + (hours * 3600))
-              decayed += changed if synapse.confidence.positive?
+              changed = apply_decay(route: route, start: start, hours: hours, rate: rate, signals: signals)
+              decayed += changed if route.confidence.positive?
             end
 
             elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
@@ -64,6 +66,36 @@ module Legion
               log.debug { "decay no eligible routes duration_ms=#{elapsed}" }
             end
             { decayed: decayed }
+          end
+
+          private
+
+          # One snapshot for all active routes. PostgreSQL returns the same
+          # instants to every worker, including the database clock as an upper bound.
+          def active_routes(model:, signals:)
+            latest = signals.where(synapse_id: Sequel[model.table_name][:id]).select(:created_at).reverse_order(:created_at).limit(1)
+            rows = model.where(status: 'active')
+            return rows.select_append(latest.as(:latest_signal)) unless model.db.database_type == :postgres
+
+            rows.select(:id, :confidence, Sequel::CURRENT_TIMESTAMP.as(:database_now),
+                        Sequel.cast(:created_at, :timestamptz).as(:created_at),
+                        Sequel.cast(:last_decay_at, :timestamptz).as(:last_decay_at),
+                        Sequel.cast(latest, :timestamptz).as(:latest_signal))
+          end
+
+          def apply_decay(route:, start:, hours:, rate:, signals:)
+            prior = signals.instant(value: route.last_decay_at)
+            checkpoint = signals.instant(value: start + (hours * 3600))
+            threshold = signals.instant(value: start)
+            recent = signals.where(synapse_id: route.id).where { created_at > threshold }
+            pending = Legion::Data::Model::Synapse::Synapse.where(id: route.id, status: 'active', last_decay_at: prior)
+            if signals.db.database_type == :postgres
+              # The first copy of a repeated hour loses its offset on storage.
+              # Leave the checkpoint intact until a later tick can catch up.
+              stored = Sequel.cast(checkpoint, DateTime)
+              pending = pending.where(Sequel.cast(stored, :timestamptz) => checkpoint)
+            end
+            pending.exclude(recent.exists).update(confidence: Sequel[:confidence] * (rate**hours), last_decay_at: checkpoint)
           end
         end
       end

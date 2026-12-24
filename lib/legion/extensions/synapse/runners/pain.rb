@@ -127,7 +127,7 @@ module Legion
             window = pain[:dampening_window_seconds]
             return false unless window.positive?
 
-            window_start = Time.now - window
+            window_start = Legion::Data::Model::Synapse::SynapseSignal.instant(value: Time.now - window)
             recent = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id)
                                                                 .where(downstream_outcome: 'failed')
                                                                 .where { created_at >= window_start }

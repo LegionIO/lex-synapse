@@ -106,9 +106,11 @@ module Legion
           def workflow_outcomes(cutoff:, limit:)
             return [] unless limit.positive?
 
-            signals = Legion::Data::Model::Synapse::SynapseSignal.where { created_at >= cutoff }.reverse_order(:id).limit(limit)
-                                                                 .select(:synapse_id, :task_id, :passed_attention, :transform_success,
-                                                                         :downstream_outcome, :target_runner_class, :target_function)
+            model = Legion::Data::Model::Synapse::SynapseSignal
+            start = model.instant(value: cutoff)
+            signals = model.where { created_at >= start }.reverse_order(:id).limit(limit)
+                           .select(:synapse_id, :task_id, :passed_attention, :transform_success,
+                                   :downstream_outcome, :target_runner_class, :target_function)
             targets = signals.all.group_by { |row| [row.synapse_id, row.target_runner_class, row.target_function] }
             targets.map do |(id, runner, function), rows|
               counts = rows.map { |row| outcome_kind(row: row) }.tally

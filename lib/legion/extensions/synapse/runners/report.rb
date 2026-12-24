@@ -41,7 +41,7 @@ module Legion
 
             log.debug { "report synapse_id=#{synapse.id} status=#{synapse.status} version=#{synapse.version}" }
             signals = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id)
-            window_start = Time.now - 86_400
+            window_start = Legion::Data::Model::Synapse::SynapseSignal.instant(value: Time.now - 86_400)
             recent_signals = signals.where { created_at >= window_start }
 
             counts = recent_signals.group_and_count(:downstream_outcome).to_hash(:downstream_outcome, :count)

@@ -11,6 +11,14 @@ module Legion
 
           many_to_one :synapse, class: 'Legion::Data::Model::Synapse::Synapse', key: :synapse_id
 
+          # These columns store PostgreSQL session wall time. Make the instant
+          # explicit at both boundaries so worker-local offsets cannot change it.
+          def self.instant(value:, **)
+            return value if value.nil? || db.database_type != :postgres
+
+            Sequel.cast(value, :timestamptz)
+          end
+
           # A later confirmed result may supersede a skip or cancellation.
           # Only the first confirmed result can claim a confidence change.
           def self.unscored(**)

@@ -47,8 +47,8 @@ module Legion
             log.debug { "homeostasis window_seconds=#{window_seconds}" }
             return results unless window_seconds.positive?
 
-            cutoff = Time.now - window_seconds
             signal_model = Legion::Data::Model::Synapse::SynapseSignal
+            cutoff = signal_model.instant(value: Time.now - window_seconds)
             synapse_model = Legion::Data::Model::Synapse::Synapse
 
             # Count signals for the entire window in one query.

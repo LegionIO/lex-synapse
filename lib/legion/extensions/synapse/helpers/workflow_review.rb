@@ -336,15 +336,18 @@ module Legion
             edges = Sequel[:relationships]
             tasks = Sequel[:tasks]
             target = Sequel[:target]
-            age = (@now - @policy[:window_seconds])..@now
+            model = Legion::Data::Model::Synapse::SynapseSignal
+            observed = model.instant(value: signals[:created_at])
             task_pairs
-              .where(signals[:passed_attention] => true, signals[:transform_success] => true, signals[:created_at] => age,
+              .where(signals[:created_at] >= model.instant(value: @now - @policy[:window_seconds]))
+              .where(signals[:created_at] <= model.instant(value: @now))
+              .where(signals[:passed_attention] => true, signals[:transform_success] => true,
                      signals[:target_runner_class] => target[:namespace], signals[:target_function] => target[:name],
                      Sequel[:source][:id] => routes[:source_function_id], target[:id] => routes[:target_function_id],
                      tasks[:relationship_id] => edges[:id], routes[:status] => 'active', routes[:origin] => 'explicit',
                      edges[:active] => true, edges[:trigger_id] => routes[:source_function_id], edges[:action_id] => routes[:target_function_id])
               .select(signals[:id].as(:signal_id), signals[:synapse_id], signals[:task_id], signals[:downstream_outcome],
-                      signals[:created_at], signals[:evaluation_key], tasks[:parent_id], tasks[:master_id], tasks[:relationship_id],
+                      observed.as(:created_at), signals[:evaluation_key], tasks[:parent_id], tasks[:master_id], tasks[:relationship_id],
                       tasks[:tenant_id], target[:namespace].as(:runner_class), target[:name].as(:function), routes[:version])
               .select_append(*measurement_fields)
               .naked

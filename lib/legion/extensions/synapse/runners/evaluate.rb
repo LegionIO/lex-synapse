@@ -169,7 +169,8 @@ module Legion
           def record_evaluation(synapse:, identity:, mode:, payload:, observed_at:, elapsed:, attention:, transform:)
             key = identity[:key]
             pending = transform[:success] && (mode == :observe || !key.nil?)
-            fields = { synapse_id: synapse.id, created_at: observed_at, passed_attention: attention[:observed_passed],
+            model = Legion::Data::Model::Synapse::SynapseSignal
+            fields = { synapse_id: synapse.id, created_at: model.instant(value: observed_at), passed_attention: attention[:observed_passed],
                        transform_success: transform[:success], latency_ms: elapsed, success_credit_pending: pending }
             if key
               decision = { mode: mode, passed: attention[:passed], transformed: transform[:transformed] == true }
@@ -185,7 +186,6 @@ module Legion
 
             # Only the winning signal earns an adjustment. External work stays
             # outside this transaction, including any subsequent model review.
-            model = Legion::Data::Model::Synapse::SynapseSignal
             options = model.db.database_type == :sqlite ? { mode: :immediate } : {}
             model.db.transaction(savepoint: true, retry_on: Sequel::UniqueConstraintViolation, **options) do
               prior = existing_signal(synapse_id: synapse.id, key: key)

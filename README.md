@@ -637,6 +637,14 @@ The challenge cycle automatically applies auto-accepted proposals. HIGH/CRITICAL
 
 ### Idle decay timing
 
+On PostgreSQL, use one session time zone for all workers sharing the same Synapse tables. The route and signal timestamps store wall time without an offset. Starting in 0.4.51, the evaluator stores each new observation in the session zone. Decay reads those values as instants and stops at the earlier of the database and application clocks. The active-route query includes the latest signal for each route.
+
+Upgrade every writer and reader together. A checkpoint already ahead of the database clock stays unchanged. Look for `reason=future_checkpoint` in the decay log and compare `ahead_seconds` with the worker clocks and PostgreSQL session zones. Decay resumes after a full idle hour beyond that checkpoint or a newer signal, whichever came later. Earlier confidence adjustments and history stay intact. This release does not require a migration.
+
+During the repeated fall hour, a checkpoint can lose its UTC offset when stored. The actor waits for a checkpoint it can read back as the same instant and catches up once if the route remains idle. PostgreSQL interprets an ambiguous existing signal as the later occurrence, which can defer decay by one hour.
+
+For the optional PostgreSQL integration specs, use a disposable local cluster with a private Unix socket directory, a `fixture` role and a `postgres` database. Set `SYNAPSE_TEST_PG_SOCKET` to that directory and `SYNAPSE_TEST_PG_PORT` if the port differs from 5432. The full suite uses temporary tables in rolled-back transactions. Its SQL-generation checks run without a PostgreSQL server.
+
 Only active synapses with at least one complete hour since their most recent signal are eligible for idle decay. The actor applies `decay_rate ** elapsed_whole_hours` (default rate 0.998), measuring from the latest of creation time, last signal, and the persisted `last_decay_at` checkpoint. A recent signal resets the idle interval. Fractional hours remain for the next tick. A delayed tick or restart catches up the current idle interval; repeated ticks do not apply the same hours twice. Confidence is multiplied in SQL and the checkpoint advances in the same conditional update, without an explicit row lock. Changed checkpoints and newly arrived signals prevent stale ticks from writing. Existing rows receive the upgrade timestamp as their initial checkpoint so pre-upgrade idle hours are not charged twice.
 
 ### Proposal and review settings
