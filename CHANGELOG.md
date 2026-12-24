@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.46] - 2026-12-24
+### Fixed
+- Respect the active host role and Synapse settings before evaluating a relationship or crediting a task. Reject stale model bindings during a database change and keep an already correlated signal pending until its owner is available.
+
 ## [0.4.45] - 2026-12-24
 ### Added
 - Record review-only questions about independent issue resolutions on an enrolled GitHub → Eval route. The existing Challenge timer reserves evidence before the next change and grades the result once.

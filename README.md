@@ -237,6 +237,11 @@ confidence, success and failure streaks, and proposal grades unchanged. A later
 confirmed result for the same destination can replace a neutral outcome once.
 Intermediate events and retries provide no delivery evidence.
 
+A stopped or disabled Synapse leaves ordinary relationships unwrapped and
+does not score later task events. A child that already has a Synapse signal
+must wait for that integration. During a database switch, an active Synapse
+rejects work until its route and signal models use the current connection.
+
 If another worker completed the task or the process missed that event, Crystallize
 also checks persisted terminal tasks. The relationship, function ID, runner name
 and function name must all match the attached signal. Late events use the same

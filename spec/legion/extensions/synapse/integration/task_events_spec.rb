@@ -20,6 +20,61 @@ RSpec.describe Legion::Extensions::Synapse::Integration do
     expect(described_class.evaluate_relationship(relationship_id: 999, payload: {})).to eq(wrapped: false)
   end
 
+  context 'when the host changes the active extension set' do
+    let(:target) { { task_id: 456, runner_class: 'Example::Target', function: 'consume' } }
+    let(:signal) do
+      synapse
+      result = described_class.evaluate_relationship(relationship_id: 123, payload: {}, evaluation_key: 'original')
+      described_class.attach_task(signal_id: result.fetch(:signal_id), **target)
+      Legion::Data::Model::Synapse::SynapseSignal[result[:signal_id]]
+    end
+
+    before do
+      allow(Legion::Extensions).to receive(:dispatch_allowed_for_runner?).with(Legion::Extensions::Synapse::Runners::Evaluate).and_return(true)
+      allow(described_class).to receive(:data_connection).and_return(DB)
+      signal
+    end
+
+    def assert_dormant
+      expect(described_class.evaluate_relationship(relationship_id: 123, payload: {})).to eq(wrapped: false)
+      expect(described_class.evaluate_relationship(relationship_id: 123, payload: {}, evaluation_key: 'inactive')).to eq(wrapped: false, allowed: false)
+      expect(described_class.evaluate_relationship(relationship_id: 123, payload: {}, review_task: {})).to eq(wrapped: false, allowed: false)
+      expect(described_class.record_outcome(**target, outcome: :success)).to eq(recorded: 0)
+      expect(described_class.recover_outcomes(limit: 5)).to eq(recorded: 0)
+      expect { described_class.attach_task(signal_id: signal.id, **target) }.to raise_error(Sequel::Error, /inactive/)
+      expect(signal.refresh.downstream_outcome).to be_nil
+      expect(synapse.refresh.confidence).to eq(0.7)
+      expect(Legion::Data::Model::Synapse::SynapseSignal.count).to eq(1)
+    end
+
+    it 'ignores an unrelated completion after a role change without consulting the old store' do
+      allow(Legion::Extensions).to receive(:dispatch_allowed_for_runner?).and_return(false)
+      expect(described_class).not_to receive(:data_connection)
+      Legion::Events.emit('task.completed', **target)
+      assert_dormant
+    end
+
+    it 'honors a disabled extension even while the host still has a dispatchable handle' do
+      Legion::Settings.with_overlay(extensions: { synapse: { enabled: false } }) { assert_dormant }
+      expect(described_class.record_outcome(**target, outcome: :success)).to eq(recorded: 1)
+      expect(described_class.record_outcome(**target, outcome: :success)).to eq(recorded: 0)
+      expect(synapse.refresh.confidence).to eq(0.72)
+    end
+
+    it 'does not bypass an enrolled route or touch stale signals during a database rebind' do
+      other = Sequel.sqlite
+      allow(described_class).to receive(:data_connection).and_return(other)
+      expect { described_class.evaluate_relationship(relationship_id: 123, payload: {}) }.to raise_error(Sequel::Error, /connection/)
+      expect { described_class.record_outcome(**target, outcome: :success) }.to raise_error(Sequel::Error, /connection/)
+      expect { described_class.recover_outcomes(limit: 5) }.to raise_error(Sequel::Error, /connection/)
+      expect { described_class.attach_task(signal_id: signal.id, **target) }.to raise_error(Sequel::Error, /connection/)
+      expect(signal.refresh.downstream_outcome).to be_nil
+      expect(synapse.refresh.confidence).to eq(0.7)
+    ensure
+      other&.disconnect
+    end
+  end
+
   it 'never evaluates an unrelated observing route when the relationship ID is missing' do
     client.create(source_function_id: 1, target_function_id: 2, origin: 'emergent')
     expect(described_class.evaluate_relationship(relationship_id: nil, payload: {})).to eq(wrapped: false)

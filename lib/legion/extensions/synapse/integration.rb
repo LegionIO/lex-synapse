@@ -3,6 +3,7 @@
 require 'legion/logging/helper'
 
 require 'legion/data/helper'
+require 'legion/settings/helper'
 require 'legion/transport/task/protocol'
 require 'legion/extensions/synapse/client'
 require 'legion/extensions/conditioner/client'
@@ -18,9 +19,36 @@ module Legion
         class << self
           include Legion::Logging::Helper
           include Legion::Data::Helper
+          include Legion::Settings::Helper
+
+          def segments(**) = [:synapse]
+
+          # Ruby retains extension constants and event listeners across host
+          # reloads. Standalone Synapse has no LegionIO dispatch registry.
+          def available?(**)
+            return false unless data_connected?
+            return false if settings[:enabled] == false
+            return true unless defined?(Legion::Extensions.dispatch_allowed_for_runner?)
+            return false unless Legion::Extensions.dispatch_allowed_for_runner?(Legion::Extensions::Synapse::Runners::Evaluate)
+
+            connection = data_connection
+            models = Legion::Data::Model::Synapse
+            return true if connection && models::Synapse.db.equal?(connection) && models::SynapseSignal.db.equal?(connection)
+
+            # An active but stale binding must be retried, never bypassed as
+            # if the operator had elected to run an unwrapped relationship.
+            raise Sequel::Error, 'Synapse models are not bound to the active Data connection'
+          end
 
           def evaluate_relationship(relationship_id:, payload:, original_args: nil, evaluation_key: nil, review_task: nil, scope_mismatch: false, **)
             return { wrapped: false } if relationship_id.nil?
+
+            unless available?
+              # Tracked evaluations need an explicit denial without claiming the relationship.
+              return { wrapped: false, allowed: false } if evaluation_key || review_task
+
+              return { wrapped: false }
+            end
 
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             synapse = Legion::Data::Model::Synapse::Synapse.first(relationship_id: relationship_id)
@@ -62,6 +90,7 @@ module Legion
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             log.debug { "attach_task signal_id=#{signal_id} task_id=#{task_id} runner=#{runner_class} function=#{function}" }
             return unless signal_id
+            raise Sequel::Error, 'Synapse is inactive for this delivery' unless available?
 
             raise ArgumentError, 'task_id is required' if task_id.nil?
             raise ArgumentError, 'target runner and function are required' if runner_class.to_s.empty? || function.to_s.empty?
@@ -83,7 +112,7 @@ module Legion
           def record_outcome(task_id:, outcome:, runner_class:, function:, status: nil, **)
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             # The optional host can emit events before connecting Data or after shutdown.
-            return { recorded: 0 } unless task_id && data_connected?
+            return { recorded: 0 } unless task_id && available?
 
             neutral = Legion::Data::Model::Synapse::SynapseSignal::NEUTRAL_OUTCOMES
             raise ArgumentError, 'invalid task outcome' unless %i[success failed].include?(outcome) || (outcome.is_a?(Symbol) && neutral.include?(outcome.to_s))
@@ -113,7 +142,7 @@ module Legion
           # Event delivery is process-local. Recover only a final destination
           # result whose persisted relationship, function and runner all match.
           def recover_outcomes(limit:, **)
-            return { recorded: 0 } unless data_connected? && limit.positive?
+            return { recorded: 0 } unless limit.positive? && available?
 
             statuses = Legion::Transport::Task::Protocol::STATUSES
             neutral = Legion::Data::Model::Synapse::SynapseSignal::NEUTRAL_OUTCOMES
