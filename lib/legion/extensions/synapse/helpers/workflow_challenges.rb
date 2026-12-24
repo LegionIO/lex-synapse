@@ -66,7 +66,7 @@ module Legion
               key = { synapse_id: route.id, signal_id: finding[:episode_signal_id], proposal_type: 'workflow_review' }
               signal_id = Legion::Data::Model::Synapse::SynapseSignal.max(:id)
               inputs = finding.merge(tenant_id: tenant_id, through_signal_id: signal_id)
-              next false unless valid_evidence?(inputs: inputs)
+              next false unless @review.issuing_review?(inputs: inputs)
 
               proposal = Legion::Data::Model::Synapse::SynapseProposal.create(
                 **key, trigger: 'proactive', status: 'pending', challenge_state: 'review_only',
@@ -105,7 +105,7 @@ module Legion
           def next_delivery(proposal:)
             inputs = json_load(proposal.inputs)
             signals = Sequel[:synapse_signals]
-            return unless valid_evidence?(inputs: inputs)
+            return unless @review.issuing_review?(inputs: inputs)
 
             @review.observations(tenant_id: inputs.fetch(:tenant_id), repository: inputs[:repository])
                    .where(signals[:synapse_id] => proposal.synapse_id, Sequel[:synapses][:version] => inputs.fetch(:version),
@@ -113,19 +113,6 @@ module Legion
                           signals[:target_runner_class] => inputs.fetch(:runner_class), signals[:target_function] => inputs.fetch(:function))
                    .where(signals[:id] > inputs.fetch(:through_signal_id)).order(signals[:id]).limit(@sample)
                    .exclude(signals[:task_id] => inputs.fetch(:task_ids)).all.find { |row| @review.valid_key?(row: row) }
-          end
-
-          def valid_evidence?(inputs:)
-            task = Sequel[:tasks]
-            report = @review.completed_reviews.where(task[:id] => inputs.fetch(:review_task_id), task[:tenant_id] => inputs.fetch(:tenant_id)).first
-            return false unless report
-
-            original = @review.verified_report(row: report, through_signal_id: inputs.fetch(:through_signal_id))
-            original[:checks].any? do |finding|
-              next false if finding[:repository] && finding[:origin_status] != 'screened'
-
-              finding.except(:origin_status) == inputs.except(:tenant_id, :through_signal_id, :origin_status)
-            end
           end
 
           def record_grade(proposal:, signal:)

@@ -385,6 +385,18 @@ completed review can report the recovery. A review with no qualifying delivery
 evidence reports `measured: false`. These findings describe technical outcomes
 and contribute no personal preference scores.
 
+A completed review earns delivery credit only when its saved report agrees
+with the original ready receipt and the deliveries visible at review time.
+A valid idle report can earn that credit with no independent findings.
+Missing or inconsistent reports leave the signal `unverified`. The next
+bounded recovery pass can still process other work. A matching failure can
+settle this held review once. Already scored outcomes remain final.
+
+When showing a prediction, the reader checks the original review, tenant,
+route version and evidence. If the issuing review has been withdrawn or no
+longer matches, an independently observed recovery can remain visible without
+the earlier proposal, vote or grade. Stored history is unchanged.
+
 With `include_reviews: true`, verified jobs appear in `reviews` with
 `task_id`, `measured`, `check_count` and `recovery_count`. The reader inspects
 at most the smaller of `limit` and `workflow_review.max_checks` completed jobs.

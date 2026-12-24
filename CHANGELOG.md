@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.50] - 2026-12-24
+### Fixed
+- Verify the committed ready-goal report before crediting delivery. Hold missing or inconsistent results without blocking the next recovery. A later matching failure can settle a held review once.
+- Check the original review before attaching a prediction and grade to a workflow finding. Preserve independent recovery evidence if the issuing review is withdrawn or no longer matches.
+
 ## [0.4.49] - 2026-12-24
 ### Fixed
 - Measure spike duration from the first consecutive elevated sample on each active route and version. A single burst no longer satisfies a positive duration, and sustained rates can qualify beyond one counting window.

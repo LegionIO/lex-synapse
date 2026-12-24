@@ -127,8 +127,8 @@ module Legion
             end
             log.debug { "record_outcome task_id=#{task_id} outcome=#{outcome} runner=#{runner_class} function=#{function}" }
             target = { task_id: task_id, target_runner_class: runner_class.to_s, target_function: function.to_s }
-            matches = Legion::Data::Model::Synapse::SynapseSignal.unscored.where(target).select(:id, :synapse_id, :task_id, :success_credit_pending,
-                                                                                                :evaluation_key)
+            claims = outcome == :failed ? Legion::Extensions::Synapse::Helpers::WorkflowReview.signals_awaiting_failure : Legion::Data::Model::Synapse::SynapseSignal.unscored
+            matches = claims.where(target).select(:id, :synapse_id, :task_id, :success_credit_pending, :evaluation_key, :target_runner_class, :target_function)
             recorded = matches.all.sum { |signal| apply_outcome(signal: signal, outcome: outcome) }
             elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
             if recorded.positive?
@@ -144,10 +144,6 @@ module Legion
           def recover_outcomes(limit:, **)
             return { recorded: 0 } unless limit.positive? && available?
 
-            statuses = Legion::Transport::Task::Protocol::STATUSES
-            neutral = Legion::Data::Model::Synapse::SynapseSignal::NEUTRAL_OUTCOMES
-            scored = statuses.values_at(:completed, :failed, :exception)
-            terminal = scored + statuses.values_at(*neutral.map(&:to_sym)).compact
             tasks = Sequel[:tasks]
             signals = Sequel[:synapse_signals]
             routes = Sequel[:synapses]
@@ -156,12 +152,11 @@ module Legion
                       .join(:synapses, id: signals[:synapse_id])
                       .join(:functions, id: tasks[:function_id])
                       .join(:runners, id: Sequel[:functions][:runner_id])
-                      .where(Sequel.|({ signals[:downstream_outcome] => nil, tasks[:status] => terminal },
-                                      { signals[:downstream_outcome] => neutral, tasks[:status] => scored }))
+                      .where(recoverable_outcomes(tasks: tasks, signals: signals))
                       .where(routes[:relationship_id] => tasks[:relationship_id], routes[:target_function_id] => tasks[:function_id],
                              signals[:target_runner_class] => Sequel[:runners][:namespace], signals[:target_function] => Sequel[:functions][:name])
                       .select(signals[:id], signals[:synapse_id], signals[:task_id], signals[:success_credit_pending],
-                              signals[:evaluation_key], tasks[:status].as(:target_status))
+                              signals[:evaluation_key], signals[:target_runner_class], signals[:target_function], tasks[:status].as(:target_status))
                       .order(signals[:id]).limit(limit).all
             recorded = pending.sum do |signal|
               apply_outcome(signal: signal, outcome: task_outcome(status: signal[:target_status]))
@@ -183,6 +178,18 @@ module Legion
           end
 
           private
+
+          def recoverable_outcomes(tasks:, signals:, **)
+            statuses = Legion::Transport::Task::Protocol::STATUSES
+            neutral = Legion::Data::Model::Synapse::SynapseSignal::NEUTRAL_OUTCOMES
+            scored = statuses.values_at(:completed, :failed, :exception)
+            terminal = scored + statuses.values_at(*neutral.map(&:to_sym)).compact
+            owner = Legion::Extensions::Synapse::Helpers::RelationshipWrapper
+            Sequel.|({ signals[:downstream_outcome] => nil, tasks[:status] => terminal },
+                     { signals[:downstream_outcome] => neutral, tasks[:status] => scored },
+                     { signals[:downstream_outcome] => 'unverified', tasks[:status] => statuses.values_at(:failed, :exception),
+                       signals[:target_runner_class] => owner::REVIEW_TARGET, signals[:target_function] => owner::REVIEW_FUNCTION })
+          end
 
           def task_outcome(status:)
             kind = Legion::Transport::Task::Protocol::STATUSES.key(status)
@@ -206,7 +213,14 @@ module Legion
 
               return record_outcome_once(signal: signal, outcome: observed)
             end
-            return record_outcome_once(signal: signal, outcome: outcome) if outcome == :success
+            if outcome == :success
+              owner = Legion::Extensions::Synapse::Helpers::RelationshipWrapper
+              if signal.target_runner_class == owner::REVIEW_TARGET && signal.target_function == owner::REVIEW_FUNCTION
+                outcome = Legion::Extensions::Synapse::Helpers::WorkflowReview.new.review_completion_outcome(signal: signal)
+                return 0 unless outcome
+              end
+              return record_outcome_once(signal: signal, outcome: outcome)
+            end
             return 0 unless outcome == :failed
 
             result = Legion::Extensions::Synapse::Client.new.handle_pain(

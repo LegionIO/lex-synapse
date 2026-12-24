@@ -25,6 +25,28 @@ module Legion
             @now = Time.now
           end
 
+          # A held completion carries no grade. A correlated failure can still
+          # settle that review, without reopening any scored delivery.
+          def self.signals_awaiting_failure(**)
+            owner = Legion::Extensions::Synapse::Helpers::RelationshipWrapper
+            Legion::Data::Model::Synapse::SynapseSignal.unscored.or(
+              downstream_outcome: 'unverified', target_runner_class: owner::REVIEW_TARGET, target_function: owner::REVIEW_FUNCTION
+            )
+          end
+
+          def review_completion_outcome(signal:, **)
+            return unless available? && review_route_id == signal.synapse_id
+
+            tasks = Sequel[:tasks]
+            row = review_deliveries.where(Sequel[:synapse_signals][:id] => signal.id, tasks[:id] => signal.task_id, tasks[:status] => 'task.completed')
+                                   .select_append(tasks[:results]).first
+            # A notification may arrive before the destination commits.
+            return unless row
+            return :unverified unless row[:results].is_a?(String) && row[:parent_id] > @after_task_id
+
+            review_summary(row: row, since: row[:created_at], exact: true) ? :success : :unverified
+          end
+
           def ready?(synapse:, payload:, review_task:, evaluation_key:, **)
             return false unless payload == { status: 'ready' } && review_task.is_a?(Hash) && review_task.key?(:tenant_id)
             return false unless valid_tenant?(tenant_id: review_task[:tenant_id])
@@ -182,9 +204,27 @@ module Legion
                              Sequel[:synapse_signals][:downstream_outcome] => %w[success failed skipped unverified])
           end
 
+          # A later report can still prove recovery after the issuing report
+          # was withdrawn. Validate the prediction at its own observation boundary.
+          def issuing_review?(inputs:, **)
+            return false unless inputs.is_a?(Hash) && inputs.key?(:tenant_id) && valid_tenant?(tenant_id: inputs[:tenant_id])
+            return false unless inputs.values_at(:review_task_id, :through_signal_id).all? { |id| id.is_a?(Integer) && id.positive? }
+
+            tasks = Sequel[:tasks]
+            reports = completed_reviews.where(tasks[:id] => inputs[:review_task_id], tasks[:tenant_id] => inputs[:tenant_id]).limit(2).all
+            return false unless reports.one? && reports.first[:signal_id] <= inputs[:through_signal_id]
+
+            original = verified_report(row: reports.first, through_signal_id: inputs[:through_signal_id])
+            original[:checks].any? do |finding|
+              next false if finding[:repository] && finding[:origin_status] != 'screened'
+
+              finding.except(:origin_status) == inputs.except(:tenant_id, :through_signal_id, :origin_status)
+            end
+          end
+
           # Sliding a bounded history window past the start of a streak must
           # not produce a second prediction without an intervening recovery.
-          def prior_review(entry:, tenant_id:, **)
+          def prior_review(entry:, tenant_id:, verify: false, **)
             proposals = Sequel[:synapse_proposals]
             signals = Sequel[:synapse_signals]
             candidates = Legion::Data::Model::Synapse::SynapseProposal.join(:synapse_signals, id: proposals[:signal_id])
@@ -194,7 +234,16 @@ module Legion
                                                                              Sequel[:tasks][:tenant_id] => tenant_id)
                                                                       .select_all(:synapse_proposals).reverse_order(proposals[:id])
             previous = repository_scope(rows: candidates, repository: entry[:repository], tenant_id: tenant_id).first
-            return unless previous && json_load(previous.inputs)[:version] == entry[:version]
+            return unless previous
+
+            inputs = json_load(previous.inputs)
+            return unless inputs.is_a?(Hash) && inputs[:version] == entry[:version]
+
+            if verify
+              fields = %i[synapse_id relationship_id runner_class function repository]
+              return unless inputs[:tenant_id] == tenant_id && inputs[:episode_signal_id] == previous.signal_id
+              return unless inputs.slice(*fields) == entry.slice(*fields) && issuing_review?(inputs: inputs)
+            end
 
             successes = observations(tenant_id: tenant_id, repository: entry[:repository])
                         .where(signals[:synapse_id] => entry[:synapse_id], Sequel[:tasks][:status] => 'task.completed')
@@ -230,7 +279,7 @@ module Legion
 
           # Later deliveries invalidate a current recommendation but must not
           # turn a verified earlier idle run into an apparent missing job.
-          def review_summary(row:, since:)
+          def review_summary(row:, since:, exact: false, **)
             return if row[:created_at] < since
 
             reported = saved_report(row: row)
@@ -239,7 +288,9 @@ module Legion
             through = reported.fetch(:through_signal_id, row[:signal_id])
             return unless through.is_a?(Integer) && through >= row[:signal_id]
 
-            actual = summarize(tenant_id: row[:tenant_id], review_task_id: row[:task_id], through_signal_id: through)
+            actual = summarize(tenant_id: row[:tenant_id], review_task_id: row[:task_id], through_signal_id: through,
+                               review_signal_id: exact ? row[:signal_id] : nil)
+            return if exact && reported != actual
             return unless reported.slice(*actual.keys) == actual
 
             { task_id: row[:task_id], measured: actual[:measured], check_count: actual[:checks].size, recovery_count: actual[:recoveries].size }
@@ -360,13 +411,16 @@ module Legion
           end
 
           def with_review_ids(entry:, tenant_id:, include_reviews:)
-            proposal = prior_review(entry: entry, tenant_id: tenant_id)
+            proposal = prior_review(entry: entry, tenant_id: tenant_id, verify: true)
             return entry unless proposal
 
             vote = Legion::Data::Model::Synapse::SynapseChallenge.first(proposal_id: proposal.id, challenger_type: 'workflow')
             grade = vote.outcome if vote&.resolved_at && Legion::Extensions::Synapse::Helpers::Challenge::VALID_OUTCOMES.include?(vote.outcome)
             verdict = vote.verdict if include_reviews && vote && Legion::Extensions::Synapse::Helpers::Challenge::VALID_VERDICTS.include?(vote.verdict)
             entry.merge(proposal_id: proposal.id, challenge_id: vote&.id, challenge_outcome: grade, challenge_verdict: verdict).compact
+          rescue Legion::JSON::ParseError => e
+            handle_exception(e, level: :warn, operation: :read_workflow_prediction)
+            entry
           end
         end
       end

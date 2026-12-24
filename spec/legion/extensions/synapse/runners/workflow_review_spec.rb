@@ -141,6 +141,67 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
     Legion::Extensions::Synapse::Client.new.workflow_reviews(tenant_id: tenant_id, since: Time.now - 3600, limit: 10)
   end
 
+  context 'when a review child reports a terminal outcome' do
+    let(:bridge) { Legion::Extensions::Synapse::Integration }
+    let(:target) { { task_id: review[:task].id, runner_class: described_class.name, function: 'review_workflow' } }
+
+    before { review[:signal].update(success_credit_pending: true) }
+
+    it 'withholds credit for an empty completion and accepts one later exception' do
+      review[:task].update(status: 'task.completed', results: nil)
+      expect(bridge.record_outcome(**target, outcome: :success, status: 'task.completed')).to eq(recorded: 1)
+      expect(review[:signal].refresh.downstream_outcome).to eq('unverified')
+      expect(review_route.refresh.confidence).to eq(0.7)
+      expect(bridge.recover_outcomes(limit: 1)).to eq(recorded: 0)
+      expect(bridge.record_outcome(**target, outcome: :failed, status: 'task.exception')).to eq(recorded: 1)
+      expect(bridge.record_outcome(**target, outcome: :failed, status: 'task.exception')).to eq(recorded: 0)
+      expect(bridge.record_outcome(**target, outcome: :success, status: 'task.completed')).to eq(recorded: 0)
+      expect(review[:signal].refresh.downstream_outcome).to eq('failed')
+      expect(review_route.refresh.confidence).to be_within(0.000001).of(0.65)
+      expect(client.workflow_reviews(tenant_id: tenant, include_reviews: true)[:reviews]).to be_empty
+    end
+
+    it 'never overwrites a claimed exception with an empty completion' do
+      review[:task].update(status: 'task.exception')
+      expect(bridge.recover_outcomes(limit: 1)).to eq(recorded: 1)
+      review[:task].update(status: 'task.completed', results: nil)
+      expect(bridge.record_outcome(**target, outcome: :success, status: 'task.completed')).to eq(recorded: 0)
+      expect(bridge.recover_outcomes(limit: 1)).to eq(recorded: 0)
+      expect(review[:signal].refresh.downstream_outcome).to eq('failed')
+      expect(review_route.refresh.confidence).to be_within(0.000001).of(0.65)
+    end
+
+    it 'keeps a held result out of the next bounded sweep without starving a real idle review' do
+      review[:task].update(status: 'task.completed', results: Legion::JSON.dump({ success: true }))
+      expect(bridge.recover_outcomes(limit: 1)).to eq(recorded: 1)
+      expect(review[:signal].refresh.downstream_outcome).to eq('unverified')
+      job = delivery(route: review_route, status: 'task.queued')
+      job[:signal].update(success_credit_pending: true)
+      result = assess(job: job)
+      expect(result).to include(success: true, measured: false, checks: [], recoveries: [])
+      job[:task].update(status: 'task.completed', results: Legion::JSON.dump(result))
+      expect(bridge.recover_outcomes(limit: 1)).to eq(recorded: 1)
+      expect(job[:signal].refresh.downstream_outcome).to eq('success')
+      expect(review_route.refresh.confidence).to eq(0.72)
+      review[:task].update(status: 'task.exception')
+      expect(bridge.recover_outcomes(limit: 1)).to eq(recorded: 1)
+      expect(review_route.refresh.confidence).to be_within(0.000001).of(0.67)
+      expect(bridge.recover_outcomes(limit: 1)).to eq(recorded: 0)
+    end
+
+    it 'waits for the stored result before crediting a measured review' do
+      expect(bridge.record_outcome(**target, outcome: :success, status: 'task.completed')).to eq(recorded: 0)
+      expect(review[:signal].refresh.downstream_outcome).to be_nil
+      2.times { failure }
+      result = assess
+      expect(result).to include(success: true, measured: true, through_signal_id: be > review[:signal].id)
+      review[:task].update(status: 'task.completed', results: Legion::JSON.dump(result))
+      expect(bridge.recover_outcomes(limit: 1)).to eq(recorded: 1)
+      expect(review[:signal].refresh.downstream_outcome).to eq('success')
+      expect(review_route.refresh.confidence).to eq(0.72)
+    end
+  end
+
   context 'when the selected workflow measures a source change' do
     let(:collector) { 'Legion::Extensions::Github::Runners::TechnicalEvents' }
     let(:canary) { 'Legion::Extensions::Eval::Canary::Runners::Technical' }
@@ -979,6 +1040,44 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
       expect(history[:checks]).to be_empty
       expect(client.run_challenge_cycle[:challenged]).to eq(0)
     end
+  end
+
+  it 'keeps a later recovery but withholds a grade when the issuing Executive receipt is withdrawn' do
+    failures = Array.new(2) { failure[:task].id }
+    commit_review(job: review, result: assess)
+    expect(client.run_challenge_cycle[:challenged]).to eq(1)
+    recovered = delivery(route: workflow, status: 'task.completed')
+    expect(client.run_challenge_cycle[:resolved]).to eq(1)
+    later = delivery(route: review_route, status: 'task.queued')
+    commit_review(job: later, result: assess(job: later))
+    vote = verdicts.first.values.dup
+    verified = history[:recoveries].first
+    expect(verified).to include(task_ids: failures, recovery_id: recovered[:task].id, review_task_id: later[:task].id,
+                                challenge_id: vote[:id], challenge_outcome: 'incorrect')
+
+    receipt = review[:parent].results
+    review[:parent].update(results: Legion::JSON.dump({ success: true, status: 'drafted' }))
+    current = client.workflow_reviews(tenant_id: tenant, include_reviews: true)
+    expect(current[:recoveries]).to eq([verified.except(:proposal_id, :challenge_id, :challenge_outcome)])
+    expect(current[:reviews].map { |row| row[:task_id] }).to eq([later[:task].id])
+    expect(verdicts.naked.all).to eq([vote])
+
+    review[:parent].update(results: receipt)
+    expect(history[:recoveries]).to eq([verified])
+    expect(client.run_challenge_cycle).to include(challenged: 0, resolved: 0)
+    expect(verdicts.naked.all).to eq([vote])
+  end
+
+  it 'keeps the original prediction reserved without attributing it to a later review after cancellation' do
+    2.times { failure }
+    commit_review(job: review, result: assess)
+    expect(client.run_challenge_cycle[:challenged]).to eq(1)
+    later = delivery(route: review_route, status: 'task.queued')
+    commit_review(job: later, result: assess(job: later))
+    review[:task].update(cancelled_at: Time.now)
+    expect(history[:checks].first.keys).not_to include(:challenge_id, :proposal_id, :challenge_outcome)
+    expect(client.run_challenge_cycle).to include(challenged: 0, resolved: 0)
+    expect(verdicts.select_map(:outcome)).to eq([nil])
   end
 
   it 'rejects a changed child index on the single ready transition' do
