@@ -404,9 +404,9 @@ original behavior until re-enabled. Other workflows keep their own options.
 
 ### Evaluate real GitHub changes
 
-The optional `github.technical.eval` workflow supplies independent observations
-for review. Use a host with the `github-eval` workflow command, GitHub 0.3.10,
-Eval 0.3.16, Scheduler 0.4.2, Tasker 0.4.3 and Synapse 0.4.44 or later. Enable
+The optional `github.technical.eval` workflow supplies technical observations.
+For origin-aware review use a host with the `github-eval` workflow command,
+GitHub 0.3.12, Eval 0.3.20, Scheduler 0.4.2, Tasker 0.4.3 and Synapse 0.4.48 or later. Enable
 `extensions.github.technical_events.enabled` and `extensions.eval.canary.enabled`,
 configure `extensions.github.technical_events.repositories` and start the
 upgraded workers before enabling the workflow.
@@ -426,10 +426,16 @@ revision cannot trigger another evaluation for the same tenant.
 
 The `technical_canary` relationship has a fixed source, destination and
 argument shape. Synapse cannot replace its filter, transform or route.
-An open issue is a neutral observation. A merged pull request contributes a
-measurement only when its stored check evidence agrees with the completed
-evaluation. A worker exception or conflicting result is unverified. Neither
-changes confidence or grades a prediction.
+An open issue is a neutral observation. A merged pull request contributes to
+confidence only when stored checks agree with the completed evaluation and
+both receipts carry a screened origin. A worker exception, a conflicting
+result or unverified origin cannot reward or penalize a route.
+
+Each GitHub episode in `workflow_reviews` reports `origin_status`. Only
+`screened` qualifies for independent use. All failures in the episode and
+its recovery, if present, must qualify. The result remains visible as
+`unverified` if even one delivery lacks evidence. Ordinary workflows keep
+their existing result shape.
 
 When a GAIA review runs, it groups these deliveries by tenant, route version
 and repository. A later passing change in that repository ends the streak.
@@ -440,8 +446,9 @@ Use `legionio workflow github-eval --disable` to stop this workflow.
 
 With both review and GitHub evaluation enrolled, the existing Challenge timer
 can test whether a change is suitable as a reference for a future comparison.
-Use GitHub 0.3.10 and Eval 0.3.17 or later with closing event metadata.
-Eval 0.3.18 or later also orders backfilled results by source time.
+The collector and evaluator supply closing event metadata and origin. With
+older companions, saved facts can remain visible without qualifying as
+independent evidence.
 Set `extensions.synapse.workflow_review.issue_references` to `false` to
 suspend these questions and reads. The normal observation window, proactive
 proposal limit and challenge budget apply. When the budget fills, repositories
@@ -467,7 +474,8 @@ history = client.issue_reviews(tenant_id: Legion::Settings.dig(:data, :tenant_id
 history[:reviews].map do |row|
   row.slice(:repository, :issue_number, :change_number, :source_task_id, :task_id,
             :source_signal_id, :signal_id, :proposal_id, :challenge_id, :status,
-            :prediction, :challenge_outcome, :eligible_reference, :backfill)
+            :prediction, :challenge_outcome, :eligible_reference, :backfill,
+            :origin_status, :source_origin_status, :target_origin_status)
 end
 ```
 
@@ -478,6 +486,19 @@ reference eligibility as its provisional prediction for the next unseen
 independent measurement. The timer records the question before admitting a
 grade. A task that already existed when it did so cannot answer the question.
 Each comparison stays on one tenant, repository and version of the route.
+
+The first screened measurement can settle an open question. Intervening
+unverified deliveries never grade it. For a historical comparison,
+`status: 'verified_closure'` describes what happened, while
+`eligible_reference` additionally requires both current origin checks.
+A recorded vote remains historical if either side loses eligibility.
+
+If both stored receipts for a delivery predate origin fields, the optional
+GitHub reader can confirm a local recheck for that exact parent. Use
+`Legion::Extensions::Github::Client.new.recheck_technical_origin(parent_id: parent_id)`
+on the host that owns the local cache. Recheck each relevant parent separately.
+Reading Synapse never contacts GitHub, rewrites tasks or retroactively changes
+route confidence. A missing or expired local receipt withdraws eligibility.
 
 | Observation | What can be concluded |
 | --- | --- |

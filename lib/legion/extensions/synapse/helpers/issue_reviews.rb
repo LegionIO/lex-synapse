@@ -98,7 +98,9 @@ module Legion
           # repositories. Existing proposals carry this order across restarts.
           def candidates
             last = @proposals.to_h { |proposal| [scope(row: @observations.fetch(proposal.signal_id)), proposal.id] }
-            available = @groups.values.flat_map { |group| group.candidates(claimed: @claimed) }
+            available = @groups.values.flat_map do |group|
+              group.candidates(claimed: @claimed) { |row| row[:origin_status] == 'screened' }
+            end
             available.sort_by { |row| [last.fetch(scope(row: row), 0), row[:signal_id]] }
           end
 
@@ -159,7 +161,7 @@ module Legion
             return false unless source[:kind] == 'merged_pull_request'
 
             anchors = @observations.values.filter_map do |row|
-              row[:signal_id] if row[:kind] == source[:kind] && scope(row: row) == scope(row: source)
+              row[:signal_id] if row[:origin_status] == 'screened' && row[:kind] == source[:kind] && scope(row: row) == scope(row: source)
             end
             proposals.where(status: 'pending', signal_id: anchors).any?
           end
@@ -206,6 +208,8 @@ module Legion
             return false unless details && details[:group].final?(result: details[:result])
 
             source, result, inputs, vote = details.values_at(:source, :result, :inputs, :vote)
+            return false unless source[:origin_status] == 'screened' && @observations.fetch(result[:signal_id])[:origin_status] == 'screened'
+
             observed = result[:status] == 'verified_closure' ? 'usable' : 'insufficient'
             grade = inputs[:prediction] == observed ? 'correct' : 'incorrect'
             transaction(source: source) do
@@ -239,13 +243,40 @@ module Legion
             inputs = json_load(proposal.inputs)
             return unless matching?(source: source, group: group, proposal: proposal, inputs: inputs)
 
-            result = group.next_result(source: source, inputs: inputs)
+            result = measurement(group: group, source: source, inputs: inputs, proposal: proposal)
             return unless persisted?(proposal: proposal, vote: votes.first, inputs: inputs, result: result)
 
             { source: source, group: group, inputs: inputs, vote: votes.first, result: result }
           rescue Legion::JSON::ParseError => e
             handle_exception(e, level: :warn, operation: :read_issue_review, proposal_id: proposal.id)
             nil
+          end
+
+          # Record the last intervening unscreened delivery when a later
+          # eligible observation is used. Reconstruct the same decision after
+          # cache expiry without rewriting a previously recorded grade.
+          def measurement(group:, source:, inputs:, proposal:)
+            if proposal.status == 'pending'
+              skipped = nil
+              result = group.next_result(source: source, inputs: inputs) do |row|
+                skipped = row[:signal_id] unless row[:origin_status] == 'screened'
+                row[:origin_status] == 'screened'
+              end
+              return result unless result && skipped && result[:signal_id] > skipped
+
+              return result.merge(skipped_through_signal_id: skipped)
+            end
+            return unless proposal.output.is_a?(String)
+
+            saved = json_load(proposal.output)
+            return unless saved.is_a?(Hash)
+            return group.next_result(source: source, inputs: inputs) unless saved.key?(:skipped_through_signal_id)
+
+            skipped = saved[:skipped_through_signal_id]
+            return unless skipped.is_a?(Integer) && skipped > inputs[:through_signal_id]
+
+            result = group.next_result(source: source, inputs: inputs.merge(through_signal_id: skipped))
+            result&.merge(skipped_through_signal_id: skipped)
           end
 
           def matching?(source:, group:, proposal:, inputs:)
@@ -279,14 +310,19 @@ module Legion
             summary = source.slice(:repository, :relationship_id, :synapse_id)
                             .merge(inputs.slice(:basis, :prediction, :issued_at, :source_task_id))
                             .merge(source_signal_id: source[:signal_id], source_parent_id: source[:parent_id], proposal_id: proposal.id,
-                                   challenge_id: vote.id, status: identified ? 'open' : 'pending', eligible_reference: false)
+                                   challenge_id: vote.id, status: identified ? 'open' : 'pending', eligible_reference: false,
+                                   source_origin_status: source[:origin_status], origin_status: 'unverified')
             summary.merge!(issue_number: source[:number], issue_revision: source[:revision], issue_evidence_id: source[:event_id]) if identified
             return summary unless result
+
+            summary[:target_origin_status] = @observations.fetch(result[:signal_id])[:origin_status]
+            screened = summary[:source_origin_status] == 'screened' && summary[:target_origin_status] == 'screened'
+            summary[:origin_status] = 'screened' if screened
             return summary.merge(status: 'pending') if vote.outcome.nil? && group.final?(result: result)
 
             status = group.current_status(result: result)
             summary.merge(result, status: status, challenge_outcome: vote.outcome,
-                          eligible_reference: !vote.outcome.nil? && status == 'verified_closure').compact
+                          eligible_reference: screened && !vote.outcome.nil? && status == 'verified_closure').compact
           end
         end
       end

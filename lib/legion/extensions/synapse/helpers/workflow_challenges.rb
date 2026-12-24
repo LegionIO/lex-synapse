@@ -45,6 +45,8 @@ module Legion
             reports = @review.completed_reviews.limit(@sample).all.uniq { |row| row[:tenant_id] }
             reports.each do |report|
               @review.verified_report(row: report)[:checks].each do |finding|
+                next if finding[:repository] && finding[:origin_status] != 'screened'
+
                 challenged += 1 if propose(finding: finding, tenant_id: report[:tenant_id])
                 return challenged if challenged >= limit
               end
@@ -119,11 +121,17 @@ module Legion
             return false unless report
 
             original = @review.verified_report(row: report, through_signal_id: inputs.fetch(:through_signal_id))
-            original[:checks].include?(inputs.except(:tenant_id, :through_signal_id))
+            original[:checks].any? do |finding|
+              next false if finding[:repository] && finding[:origin_status] != 'screened'
+
+              finding.except(:origin_status) == inputs.except(:tenant_id, :through_signal_id, :origin_status)
+            end
           end
 
           def record_grade(proposal:, signal:)
-            correct = signal[:downstream_outcome] == 'failed'
+            # A locally rechecked result can be eligible for this comparison
+            # while its original signal remains neutral for confidence.
+            correct = %w[task.failed task.exception].include?(signal[:target_status])
             verdict = correct ? 'correct' : 'incorrect'
             options = proposal.db.database_type == :sqlite ? { mode: :immediate } : {}
             proposal.db.transaction(savepoint: true, **options) do

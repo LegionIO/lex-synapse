@@ -175,8 +175,9 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
                     head_sha: 'a' * 40, checks: { passed: 2, failed: 0, pending: 0, skipped: 0 })
       end
 
-      def record_reference(**)
+      def record_reference(origin: 'screened', recorded: origin, **)
         event = reference_event(**)
+        event[:origin_status] = origin unless origin == :legacy
         payload = { success: true, repository: event[:repository], events: [event] }
         root = tasks.create(function_id: route.source_function_id, status: 'task.completed', tenant_id: tenant, results: Legion::JSON.dump(payload))
         key = "task:#{root.id}:relationship:#{route.relationship_id}:child:0"
@@ -190,6 +191,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
                               case_id: event[:source_id], candidate_id: event[:revision], evidence_id: event[:event_id],
                               verified: measured, success: measured, score: measured ? 1.0 : nil, status: child.status)
         verdict[:reason] = 'open_issue' unless measured
+        recorded == :legacy ? verdict.delete(:origin_status) : verdict[:origin_status] = recorded
         child.update(results: Legion::JSON.dump(verdict))
         target = { task_id: child.id, runner_class: canary, function: 'evaluate_change' }
         integration.attach_task(signal_id: result[:signal_id], **target)
@@ -217,6 +219,68 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
         end
       ensure
         postgres&.disconnect
+      end
+
+      it 'does not use an unverified source or a partial origin pair for an issue forecast or confidence update' do
+        record_reference(number: 1, origin: :legacy)
+        record_reference(number: 2, origin: 'unverified')
+        record_reference(number: 3, origin: 'screened', recorded: :legacy)
+        record_reference(number: 4, origin: :legacy, recorded: 'screened')
+        record_reference(number: 5, origin: true)
+        record_reference(number: 6, origin: 'Screened')
+        expect(client.run_challenge_cycle).to include(challenged: 0, resolved: 0)
+        expect(route.refresh.confidence).to eq(0.7)
+        expect(issue_rows).to be_empty
+        expect(integration.recover_outcomes(limit: 10)).to include(recorded: 0)
+      end
+
+      it 'waits for a screened target, records the grade once and retains it on the next read' do
+        source = record_reference(number: 2)
+        client.run_challenge_cycle
+        prior = record_reference(number: 3, issue: 4, origin: 'unverified')
+        expect(client.run_challenge_cycle).to include(challenged: 0, resolved: 0)
+        expect(verdicts.first.outcome).to be_nil
+        actual = record_reference(number: 5, issue: 6)
+        expect(client.run_challenge_cycle[:resolved]).to eq(1)
+        answer = issue_rows.find { |row| row[:source_task_id] == source.id }
+        expect(answer).to include(task_id: actual.id, eligible_reference: true, status: 'verified_closure', origin_status: 'screened',
+                                  source_origin_status: 'screened', target_origin_status: 'screened', challenge_outcome: 'incorrect')
+        expect(answer[:skipped_through_signal_id]).to eq(signals.first(task_id: prior.id).id)
+        expect(client.run_challenge_cycle[:resolved]).to eq(0)
+        expect(issue_rows).to include(answer)
+      end
+
+      it 'preserves both ends of an existing closure and withdraws eligibility when either local recheck expires' do
+        origin = double('loaded GitHub origin reader')
+        stub_const('Legion::Extensions::Github::Helpers::TechnicalOrigin', origin)
+        screened = []
+        allow(origin).to receive(:read) do |event:, tenant_id:, parent_id:|
+          expect(tenant_id).to eq(tenant)
+          expect(event).not_to have_key(:origin_status)
+          { origin_status: screened.include?(parent_id) ? 'screened' : 'unverified' }
+        end
+        opening = record_reference(number: 1, origin: :legacy)
+        screened << opening.parent_id
+        expect(client.run_challenge_cycle[:challenged]).to eq(1)
+        target = record_reference(number: 2, issue: 1, origin: :legacy)
+        expect(client.run_challenge_cycle[:resolved]).to eq(0)
+        screened << target.parent_id
+        expect(client.run_challenge_cycle[:resolved]).to eq(1)
+        result = issue_rows.find { |row| row[:source_task_id] == opening.id }
+        expect(result).to include(eligible_reference: true, task_id: target.id, origin_status: 'screened')
+        snapshot = verdicts[result[:challenge_id]].values.dup
+        [opening.parent_id, target.parent_id].each do |parent_id|
+          screened.delete(parent_id)
+          history = issue_rows.find { |row| row[:challenge_id] == result[:challenge_id] }
+          expect(history).to include(status: 'verified_closure', origin_status: 'unverified', eligible_reference: false,
+                                     challenge_outcome: 'correct', source_task_id: opening.id, task_id: target.id)
+          expect(client.run_challenge_cycle[:resolved]).to eq(0)
+          screened << parent_id
+        end
+        expect(issue_rows).to include(result)
+        expect(verdicts[result[:challenge_id]].values).to eq(snapshot)
+        expect(route.refresh.confidence).to eq(0.7)
+        expect(integration.recover_outcomes(limit: 10)).to include(recorded: 0)
       end
 
       it 'leaves all questions on a busy route for the next cycle without claiming a vote' do
@@ -391,19 +455,20 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
       end
     end
 
-    def measurement(number:, tenant_id: tenant, success: true, repository: 'Example/widgets')
+    def measurement(number:, tenant_id: tenant, success: true, repository: 'Example/widgets', origin: 'screened')
       source = "github:#{repository}:pull:#{number}"
       revision = number.to_s(16).rjust(40, '0')
       checks = { passed: success ? 1 : 0, failed: success ? 0 : 1, pending: 0, skipped: 0 }
       event = { source: 'github', kind: 'merged_pull_request', repository: repository, number: number, head_sha: revision, checks: checks,
-                source_id: source, revision: revision, event_id: "#{source}:#{revision}" }
+                source_id: source, revision: revision, event_id: "#{source}:#{revision}", origin_status: origin }
+      event.delete(:origin_status) if origin == :legacy
       payload = { success: true, repository: repository, events: [event] }
       parent = tasks.create(function_id: route.source_function_id, status: 'task.completed', tenant_id: tenant_id, results: Legion::JSON.dump(payload))
       { relationship_id: route.relationship_id, payload: payload, evaluation_key: "task:#{parent.id}:relationship:#{route.relationship_id}:child:0" }
     end
 
-    def score(number:, success:, verified: true, tenant_id: tenant, repository: 'Example/widgets')
-      data = measurement(number: number, tenant_id: tenant_id, success: success, repository: repository)
+    def score(number:, success:, verified: true, tenant_id: tenant, repository: 'Example/widgets', origin: 'screened')
+      data = measurement(number: number, tenant_id: tenant_id, success: success, repository: repository, origin: origin)
       event = data.dig(:payload, :events, 0)
       decision = integration.evaluate_relationship(**data)
       parent = tasks.order(:id).last
@@ -413,6 +478,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
       output = { success: success, verified: verified, case_id: event[:source_id], candidate_id: event[:revision], head_sha: event[:head_sha],
                  checks: event[:checks], task_id: child.id, parent_id: parent.id, relationship_id: route.relationship_id,
                  status: child.status, repository: repository, event_id: event[:event_id], evidence_id: event[:event_id], score: success ? 1 : 0 }
+      output[:origin_status] = origin unless origin == :legacy
       yield(output, child) if block_given?
       child.update(results: Legion::JSON.dump(output))
       identity = { task_id: child.id, runner_class: canary, function: 'evaluate_change' }
@@ -471,6 +537,62 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
       expect(assess).to include(measured: false, checks: [])
       expect(route.refresh.confidence).to eq(0.7)
       expect(client.report(synapse_id: route.id)).to include(neutral_outcomes_24h: 5, unresolved_signals_24h: 0)
+    end
+
+    it 'keeps a mixed workflow factual without granting credit or using it to open a challenge' do
+      score(number: 1, success: false, origin: 'unverified')
+      expect(route.refresh.confidence).to eq(0.7)
+      score(number: 2, success: false)
+      expect(route.refresh.confidence).to eq(0.65)
+      commit_review(job: review, result: assess)
+      expect(history[:checks]).to contain_exactly(include(failures: 2, origin_status: 'unverified'))
+      expect(client.run_challenge_cycle).to include(challenged: 0, resolved: 0)
+      score(number: 3, success: true)
+      follow = delivery(route: review_route, status: 'task.queued')
+      commit_review(job: follow, result: assess(job: follow))
+      expect(history[:recoveries]).to contain_exactly(include(origin_status: 'unverified'))
+    end
+
+    it 'holds an older unscreened failure beyond the displayed citations' do
+      score(number: 1, success: false, origin: 'unverified')
+      score(number: 2, success: false)
+      score(number: 3, success: false)
+      Legion::Settings.with_overlay(extensions: { synapse: { workflow_review: { citation_limit: 1 } } }) do
+        commit_review(job: review, result: assess)
+        expect(history[:checks]).to contain_exactly(include(failures: 3, origin_status: 'unverified', task_ids: have_attributes(size: 1)))
+        expect(client.run_challenge_cycle[:challenged]).to eq(0)
+      end
+    end
+
+    it 'grades a locally rechecked failure by the stored task result without a second confidence adjustment' do
+      2.times { |i| score(number: i + 1, success: false) }
+      commit_review(job: review, result: assess)
+      expect(client.run_challenge_cycle[:challenged]).to eq(1)
+      held = score(number: 3, success: false, origin: :legacy)
+      expect(client.run_challenge_cycle[:resolved]).to eq(0)
+      previous = route.refresh.confidence
+      origin = double('local GitHub reader')
+      stub_const('Legion::Extensions::Github::Helpers::TechnicalOrigin', origin)
+      allow(origin).to receive(:read).and_return(origin_status: 'screened')
+      expect(client.run_challenge_cycle[:resolved]).to eq(1)
+      expect(verdicts.first.outcome).to eq('correct')
+      expect(signals.first(task_id: held.id).downstream_outcome).to eq('unverified')
+      expect(client.run_challenge_cycle[:resolved]).to eq(0)
+      expect(route.refresh.confidence).to eq(previous)
+    end
+
+    it 'revalidates the origin of a legacy workflow report and every target without manufacturing a grade' do
+      2.times { |i| score(number: i + 1, success: false) }
+      result = assess
+      expect(result[:checks]).to contain_exactly(include(origin_status: 'screened'))
+      result[:checks].each { |entry| entry.delete(:origin_status) }
+      commit_review(job: review, result: result)
+      expect(client.run_challenge_cycle[:challenged]).to eq(1)
+      score(number: 3, success: true, origin: 'unverified')
+      expect(client.run_challenge_cycle[:resolved]).to eq(0)
+      score(number: 4, success: true)
+      expect(client.run_challenge_cycle[:resolved]).to eq(1)
+      expect(client.run_challenge_cycle[:resolved]).to eq(0)
     end
 
     it 'grades only verified independent changes, and keeps unmeasured executions neutral' do

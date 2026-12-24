@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.48] - 2026-12-24
+### Fixed
+- Keep GitHub closure facts and prior grades visible while requiring screened origin at both ends for independent use. An intervening unverified change cannot settle a pending forecast.
+- Withhold confidence updates and workflow challenges for unverified observations. Recheck all members of a GitHub failure or recovery episode before marking it eligible, including older failures outside the displayed citations.
+- Accept an exact legacy pair only while the optional GitHub reader confirms its local receipt. Preserve the original signal, check results and vote across expiry, repeated reads and restart.
+
 ## [0.4.47] - 2026-12-24
 ### Fixed
 - Allow PostgreSQL signal inserts during issue reviews. Leave questions and grades on a busy route for the next Challenge cycle without recording a partial decision.

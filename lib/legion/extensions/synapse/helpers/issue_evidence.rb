@@ -25,9 +25,11 @@ module Legion
             # Keep one current revision per issue. Work left after a busy
             # poll remains eligible on later cycles, in delivery order.
             issue = @latest.values.sort_by { |row| row[:signal_id] }.find do |row|
+              next false if block_given? && !yield(row)
+
               !claimed.include?(row[:signal_id]) && @changes.none? { |item| matches?(issue: row, change: item) }
             end
-            sample = @changes.reverse_each.find { |item| decision(change: item) }
+            sample = @changes.reverse_each.find { |item| (!block_given? || yield(item)) && decision(change: item) }
             [issue, sample].compact
           end
 
@@ -46,6 +48,7 @@ module Legion
             waiting = nil
             @targets.fetch(issue&.fetch(:signal_id), []).each do |change|
               next unless change[:signal_id] > inputs[:through_signal_id] && change[:parent_id] > inputs[:after_task_id]
+              next if block_given? && !yield(change)
 
               result = classify(change: change, issue: issue)
               return result.merge(details(change: change, issued_at: inputs[:issued_at])) if final?(result: result)

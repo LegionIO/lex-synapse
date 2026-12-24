@@ -66,10 +66,15 @@ module Legion
             end
 
             def measured_repository(row:, **)
+              receipt = measurement(row: row)
+              receipt[:repository] if receipt && receipt[:origin_status] == 'screened'
+            end
+
+            def measurement(row:, **)
               event, verdict = receipt(row: row)
               return unless event && confirmed?(event: event, verdict: verdict, status: row[:target_status])
 
-              event[:repository]
+              { repository: event[:repository], origin_status: origin(row: row, event: event, verdict: verdict) }
             end
 
             # A neutral open issue can support a question. It never supplies
@@ -81,10 +86,29 @@ module Legion
               fields = event.slice(:kind, :number, :repository, :event_id, :revision, :head_sha, :occurred_at,
                                    :state, :state_reason, :created_at, :reopened_at, :issue_links, :closes)
               row.slice(:tenant_id, :task_id, :parent_id, :signal_id, :relationship_id, :synapse_id, :version)
-                 .merge(fields, checks: verdict[:checks], verified: verdict[:verified], success: verdict[:success])
+                 .merge(fields, checks: verdict[:checks], verified: verdict[:verified], success: verdict[:success],
+                                origin_status: origin(row: row, event: event, verdict: verdict))
             end
 
             private
+
+            # Only the optional GitHub 0.3.12 reader can confirm a pair of
+            # legacy records. It checks the current policy and local cache.
+            # Never fetch a source or change stored task results during review.
+            def origin(row:, event:, verdict:)
+              legacy = [event, verdict].none? { |row| row.key?(:origin_status) || row.key?(:origin_policy) }
+              screened = event[:origin_status] == 'screened' && verdict[:origin_status] == 'screened'
+              return 'unverified' unless legacy || screened
+              return screened ? 'screened' : 'unverified' unless defined?(Legion::Extensions::Github::Helpers::TechnicalOrigin)
+
+              current = Legion::Extensions::Github::Helpers::TechnicalOrigin.read(
+                event: event, tenant_id: row[:tenant_id], parent_id: row[:parent_id]
+              )
+              (current in { origin_status: 'screened' }) ? 'screened' : 'unverified'
+            rescue IOError, SystemCallError, RuntimeError => e
+              handle_exception(e, level: :warn, operation: :read_technical_origin)
+              'unverified'
+            end
 
             def matching_fields?(row:, event:, verdict:)
               keys = %i[repository number kind revision occurred_at issue_links created_at state_reason reopened_at]
@@ -97,7 +121,7 @@ module Legion
               return neutral_observation?(event: event, verdict: verdict) if row[:downstream_outcome] == 'skipped'
               return false unless event[:state] == 'MERGED' && event[:closes] == verdict[:closes]
 
-              row[:downstream_outcome] == (verdict[:success] ? 'success' : 'failed') &&
+              [verdict[:success] ? 'success' : 'failed', 'unverified'].include?(row[:downstream_outcome]) &&
                 confirmed?(event: event, verdict: verdict, status: row[:target_status])
             end
 

@@ -122,7 +122,10 @@ module Legion
             empty.each_key do |kind|
               next unless reported[kind].is_a?(Array)
 
-              empty[kind] = actual[kind] & reported[kind].first(@policy[:max_checks])
+              # Origin is a current eligibility decision. Legacy reports lack
+              # it, and a local recheck can expire without changing the facts.
+              saved = reported[kind].first(@policy[:max_checks]).grep(Hash).to_set { |record| record.except(:origin_status) }
+              empty[kind] = actual[kind].select { |record| saved.include?(record.except(:origin_status)) }
             end
             empty
           end
@@ -133,10 +136,12 @@ module Legion
             wrapper = Legion::Extensions::Synapse::Helpers::RelationshipWrapper
             success = { tasks[:status] => 'task.completed', signals[:downstream_outcome] => 'success' }
             failure = { tasks[:status] => %w[task.failed task.exception], signals[:downstream_outcome] => 'failed' }
+            held = { tasks[:status] => %w[task.completed task.failed], signals[:downstream_outcome] => 'unverified',
+                     Sequel[:relationships][:relationship_type] => Legion::Extensions::Synapse::Helpers::TechnicalCanary::TYPE }
             changed = Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: signals[:synapse_id])
                                                                    .where(Sequel[:synapse_mutations][:created_at] >= signals[:created_at])
             rows = repository_scope(rows: deliveries, repository: repository, tenant_id: tenant_id)
-            rows.where(tasks[:tenant_id] => tenant_id).where(Sequel.|(success, failure))
+            rows.where(tasks[:tenant_id] => tenant_id).where(Sequel.|(success, failure, held))
                 .exclude(changed.exists)
                 .exclude(Sequel[:relationships][:relationship_type] => wrapper::REVIEW_TYPE)
                 .exclude(signals[:target_runner_class] => wrapper::REVIEW_TARGET, signals[:target_function] => wrapper::REVIEW_FUNCTION)
@@ -174,7 +179,7 @@ module Legion
             return unless route[:success] && route[:enrolled]
 
             deliveries.where(Sequel[:synapse_signals][:synapse_id]         => route[:synapse_id],
-                             Sequel[:synapse_signals][:downstream_outcome] => %w[success failed skipped])
+                             Sequel[:synapse_signals][:downstream_outcome] => %w[success failed skipped unverified])
           end
 
           # Sliding a bounded history window past the start of a streak must
@@ -192,7 +197,7 @@ module Legion
             return unless previous && json_load(previous.inputs)[:version] == entry[:version]
 
             successes = observations(tenant_id: tenant_id, repository: entry[:repository])
-                        .where(signals[:synapse_id] => entry[:synapse_id], signals[:downstream_outcome] => 'success')
+                        .where(signals[:synapse_id] => entry[:synapse_id], Sequel[:tasks][:status] => 'task.completed')
                         .where(signals[:id] > previous.signal_id).where(signals[:id] < entry[:episode_signal_id])
             previous unless successes.limit(@policy[:history_limit]).all.any? { |row| valid_key?(row: row) }
           end
@@ -323,8 +328,10 @@ module Legion
 
           def observation(row:)
             if row[:relationship_type] == Legion::Extensions::Synapse::Helpers::TechnicalCanary::TYPE
-              repository = Legion::Extensions::Synapse::Helpers::TechnicalCanary.measured_repository(row: row)
-              row.merge(repository: repository) if repository
+              receipt = Legion::Extensions::Synapse::Helpers::TechnicalCanary.measurement(row: row)
+              return unless receipt
+
+              row.merge(receipt, downstream_outcome: row[:target_status] == 'task.completed' ? 'success' : 'failed')
             elsif valid_key?(row: row)
               row
             end
@@ -341,6 +348,10 @@ module Legion
 
             recovery = history[last + 1]
             entry = failures.last.slice(:synapse_id, :relationship_id, :runner_class, :function, :version, :repository)
+            if entry[:repository]
+              screened = [*failures, recovery].compact.all? { |row| row[:origin_status] == 'screened' }
+              entry[:origin_status] = screened ? 'screened' : 'unverified'
+            end
             entry.merge!(review_task_id: review_task_id, failures: failures.size, episode_signal_id: failures.first[:signal_id],
                          task_ids: failures.last(@policy[:citation_limit]).map { |row| row[:task_id] },
                          latest_at: (recovery || failures.last)[:created_at].to_i)
