@@ -221,6 +221,54 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
         postgres&.disconnect
       end
 
+      def historical_key(task, scope: tenant, event_id: nil)
+        payload = Legion::JSON.load(task.function_args)
+        event = payload[:events].first
+        owner = Digest::SHA256.hexdigest(Legion::JSON.dump([scope, event[:repository]], pretty: true))
+        "github.technical.eval:#{owner}:#{Digest::SHA256.hexdigest(event_id || event[:event_id])}"
+      end
+
+      it 'keeps an exact earlier JSON scope factual and prevents a new signal on either replay path' do
+        opening = record_reference(number: 1)
+        client.run_challenge_cycle
+        answer = record_reference(number: 2, issue: 1)
+        client.run_challenge_cycle
+        original = issue_rows.find { |row| row[:eligible_reference] }
+        identity = original.slice(:proposal_id, :challenge_id, :source_signal_id, :signal_id, :source_task_id, :task_id)
+        [opening, answer].each do |task|
+          signal = signals.first(task_id: task.id)
+          signal.update(evaluation_key: historical_key(task))
+        end
+        stored = signals.order(:id).all.map(&:values)
+        prior = route.refresh.confidence
+        expect(issue_rows).to include(include(**identity, status: 'verified_closure', challenge_outcome: 'correct',
+                                                          origin_status: 'unverified', eligible_reference: false))
+        [opening, answer].each do |task|
+          key = "task:#{task.parent_id}:relationship:#{route.relationship_id}:child:0"
+          result = integration.evaluate_relationship(relationship_id: route.relationship_id, payload: Legion::JSON.load(task.function_args),
+                                                     evaluation_key: key)
+          expect(result).to include(allowed: false, reason: :unverified_event)
+        end
+        expect(record_reference(number: 2, issue: 1)).to be_nil
+        expect(client.run_challenge_cycle).to include(challenged: 0, resolved: 0)
+        expect(signals.order(:id).all.map(&:values)).to eq(stored)
+        expect(route.refresh.confidence).to eq(prior)
+        expect(record_reference(number: 3)).not_to be_nil
+      end
+
+      it 'never restores a historical key from a different tenant, revision or partial digest' do
+        source = record_reference(number: 1)
+        client.run_challenge_cycle
+        signal = signals.first(task_id: source.id)
+        exact = historical_key(source)
+        [historical_key(source, scope: 'other'), historical_key(source, event_id: 'different'), exact[0...-1], "#{exact}0"].each do |wrong|
+          signal.update(evaluation_key: wrong)
+          expect(issue_rows).to be_empty
+        end
+        signal.update(evaluation_key: exact)
+        expect(issue_rows).to contain_exactly(include(status: 'open', source_origin_status: 'unverified', eligible_reference: false))
+      end
+
       it 'does not use an unverified source or a partial origin pair for an issue forecast or confidence update' do
         record_reference(number: 1, origin: :legacy)
         record_reference(number: 2, origin: 'unverified')
@@ -514,6 +562,27 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
       integration.attach_task(signal_id: decision.fetch(:signal_id), **identity)
       integration.record_outcome(outcome: success ? :success : :failed, **identity)
       child
+    end
+
+    it 'uses a compact two-field scope even if a JSON writer indents its default output' do
+      owner = Legion::Extensions::Synapse::Helpers::TechnicalCanary
+      { nil => '[null,"Example/widgets"]', 'team  name' => '["team  name","Example/widgets"]',
+        'team "case"' => '["team \"case\"","Example/widgets"]' }.each do |tenant_id, bytes|
+        expected = "github.technical.eval:#{Digest::SHA256.hexdigest(bytes)}:"
+        expect(owner.scope(tenant_id: tenant_id, repository: 'Example/widgets')).to eq(expected)
+      end
+    end
+
+    it 'holds a GitHub replay with a different stored result digest without adding or replacing a signal' do
+      input = measurement(number: 22)
+      result = integration.evaluate_relationship(**input)
+      signal = signals[result.fetch(:signal_id)]
+      decision = Legion::JSON.load(signal.evaluation_result)
+      signal.update(evaluation_result: Legion::JSON.dump(decision.merge(result_digest: 'f' * 64)))
+      snapshot = signal.values.dup
+      expect(integration.evaluate_relationship(**input)).to include(allowed: false, reason: :unverified_event)
+      expect(signals.count).to eq(1)
+      expect(signal.refresh.values).to eq(snapshot)
     end
 
     it 'reuses the same Tasker decision, rejects a second parent for the same event, and separates tenants' do

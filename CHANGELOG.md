@@ -6,6 +6,7 @@
 - Withhold confidence updates and workflow challenges for unverified observations. Recheck all members of a GitHub failure or recovery episode before marking it eligible, including older failures outside the displayed citations.
 - Accept an exact legacy pair only while the optional GitHub reader confirms its local receipt. Preserve the original signal, check results and vote across expiry, repeated reads and restart.
 - Stop two pending reference forecasts from claiming the same later delivery when their earlier receipts expire and return in different orders.
+- Recognize the exact older JSON encoding of a GitHub scope when reading historical closures. Preserve the original signal and vote without admitting the same event again or making it eligible for independent use.
 
 ## [0.4.47] - 2026-12-24
 ### Fixed

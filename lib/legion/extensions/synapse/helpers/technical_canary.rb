@@ -51,7 +51,15 @@ module Legion
                                                        function_id: synapse.source_function_id).select(:tenant_id, :results).first
               return unless parent && parent.results.is_a?(String) && json_load(parent.results) == payload
 
-              identity(payload: payload, tenant_id: parent.tenant_id)
+              key = identity(payload: payload, tenant_id: parent.tenant_id)
+              return unless key
+
+              # Some pre-1.3.3 writers formatted this exact two-field scope
+              # with whitespace. The stored claim already owns the revision.
+              earlier = identity(payload: payload, tenant_id: parent.tenant_id, pretty: true)
+              return if earlier != key && Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id, evaluation_key: earlier).any?
+
+              key
             rescue Legion::JSON::ParseError => e
               handle_exception(e, level: :warn, operation: :read_technical_parent)
               nil
@@ -61,8 +69,13 @@ module Legion
               key.is_a?(String) && key.match?(/\A#{Regexp.escape(NAME)}:[a-f0-9]{64}:[a-f0-9]{64}\z/o)
             end
 
-            def scope(tenant_id:, repository:, **)
-              "#{NAME}:#{Digest::SHA256.hexdigest(json_dump([tenant_id, repository]))}:"
+            def scope(tenant_id:, repository:, pretty: false, **)
+              # Older legion-json passes pretty: false to adapters that still
+              # indent it. Its public parser (since 1.2.1) accepts the same
+              # fields without a formatting keyword. All new writers agree.
+              fields = [tenant_id, repository]
+              bytes = pretty ? json_dump(fields, pretty: true) : Legion::JSON.parser.dump(fields)
+              "#{NAME}:#{Digest::SHA256.hexdigest(bytes)}:"
             end
 
             def measured_repository(row:, **)
@@ -71,23 +84,23 @@ module Legion
             end
 
             def measurement(row:, **)
-              event, verdict = receipt(row: row)
+              event, verdict, historical = receipt(row: row)
               return unless event && confirmed?(event: event, verdict: verdict, status: row[:target_status])
 
-              { repository: event[:repository], origin_status: origin(row: row, event: event, verdict: verdict) }
+              { repository: event[:repository], origin_status: origin(row: row, event: event, verdict: verdict, historical: historical) }
             end
 
             # A neutral open issue can support a question. It never supplies
             # a passing or failing check. Raw descriptions stay in the source.
             def issue_observation(row:, **)
-              event, verdict = receipt(row: row)
+              event, verdict, historical = receipt(row: row)
               return unless event && matching_fields?(row: row, event: event, verdict: verdict)
 
               fields = event.slice(:kind, :number, :repository, :event_id, :revision, :head_sha, :occurred_at,
                                    :state, :state_reason, :created_at, :reopened_at, :issue_links, :closes)
               row.slice(:tenant_id, :task_id, :parent_id, :signal_id, :relationship_id, :synapse_id, :version)
                  .merge(fields, checks: verdict[:checks], verified: verdict[:verified], success: verdict[:success],
-                                origin_status: origin(row: row, event: event, verdict: verdict))
+                                origin_status: origin(row: row, event: event, verdict: verdict, historical: historical))
             end
 
             private
@@ -95,7 +108,9 @@ module Legion
             # Only the optional GitHub 0.3.12 reader can confirm a pair of
             # legacy records. It checks the current policy and local cache.
             # Never fetch a source or change stored task results during review.
-            def origin(row:, event:, verdict:)
+            def origin(row:, event:, verdict:, historical:)
+              return 'unverified' if historical
+
               legacy = [event, verdict].none? { |row| row.key?(:origin_status) || row.key?(:origin_policy) }
               screened = event[:origin_status] == 'screened' && verdict[:origin_status] == 'screened'
               return 'unverified' unless legacy || screened
@@ -144,19 +159,22 @@ module Legion
 
               payload = json_load(row[:canary_source])
               key = identity(payload: payload, tenant_id: row[:tenant_id])
-              return unless key && key == row[:evaluation_key] && json_load(row[:canary_input]) == payload
+              return unless key && json_load(row[:canary_input]) == payload
+
+              historical = key != row[:evaluation_key]
+              return if historical && row[:evaluation_key] != identity(payload: payload, tenant_id: row[:tenant_id], pretty: true)
 
               verdict = json_load(row[:canary_result])
               return unless verdict.is_a?(Hash)
               return unless row.values_at(:task_id, :parent_id, :relationship_id) == verdict.values_at(:task_id, :parent_id, :relationship_id)
 
-              [payload[:events].first, verdict]
+              [payload[:events].first, verdict, historical]
             rescue Legion::JSON::ParseError => e
               handle_exception(e, level: :warn, operation: :verify_technical_result, task_id: row[:task_id])
               nil
             end
 
-            def identity(payload:, tenant_id:)
+            def identity(payload:, tenant_id:, pretty: false)
               return unless payload.is_a?(Hash) && payload[:success] == true && payload[:repository].is_a?(String)
               return unless payload[:events].is_a?(Array) && payload[:events].size == 1
 
@@ -164,7 +182,7 @@ module Legion
               return unless event.is_a?(Hash) && event[:repository] == payload[:repository] && event[:source] == 'github'
               return unless identified?(event: event)
 
-              scope(tenant_id: tenant_id, repository: payload[:repository]) + Digest::SHA256.hexdigest(event[:event_id])
+              scope(tenant_id: tenant_id, repository: payload[:repository], pretty: pretty) + Digest::SHA256.hexdigest(event[:event_id])
             end
 
             def identified?(event:)

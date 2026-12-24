@@ -202,6 +202,10 @@ module Legion
             return { success: false, passed: false, reason: :duplicate_event } unless decision[:task_key] == task_key
 
             if decision[:result_digest] && decision[:result_digest] != Digest::SHA256.hexdigest(Legion::JSON.dump(ordered_result(value: payload)))
+              # A collector replay must never reuse a different result or
+              # create a replacement signal, even across JSON upgrades.
+              return { success: false, passed: false, reason: :unverified_event } if task_key
+
               raise ArgumentError, 'the accepted evaluation key belongs to a different result'
             end
 

@@ -503,6 +503,13 @@ on the host that owns the local cache. Recheck each relevant parent separately.
 Reading Synapse never contacts GitHub, rewrites tasks or retroactively changes
 route confidence. A missing or expired local receipt withdraws eligibility.
 
+Some older JSON adapters included whitespace when encoding the tenant and
+repository. New signals always use compact JSON. The reader recognizes the
+exact earlier encoding with the same event identifier. A historical match
+preserves the original closure and vote as unverified. A retry or later poll
+cannot create a second signal under the current encoding. A conflicting
+result digest also blocks replay. No task, stored key or grade is rewritten.
+
 | Observation | What can be concluded |
 | --- | --- |
 | `open`, `pending` | An issue remains open or an independent measurement is pending. |
