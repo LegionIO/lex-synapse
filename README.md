@@ -168,6 +168,19 @@ matching pairs, and previews eligible Apollo entries by default.
 | `homeostasis.spike_multiplier`, `homeostasis.spike_duration_seconds` | 3, 60 | Count a spike when throughput exceeds the scaled baseline for at least this long. |
 | `homeostasis.drought_multiplier` | 10 | Count a drought after this many expected intervals with no signals. |
 
+The first elevated sample starts the spike clock for that route and version.
+With the defaults, three above-threshold samples at 0, 30 and 60 seconds
+qualify at 60 seconds. Each sample uses the current moving baseline.
+The actor restarts the clock after a normal or skipped sample, a gap of two
+intervals or more, a settings change or an actor restart. Set
+`spike_duration_seconds` to zero to report the first elevated sample.
+
+An empty window establishes at least one window of silence. The actor adds
+elapsed time across consecutive empty windows that overlap or touch. It uses
+the rate at the first empty window to calculate the expected interval while
+continuing to update the stored moving average. For example, one signal per
+minute and a multiplier of 10 require ten minutes of observed silence.
+
 The host reads positive timer periods in seconds when it starts each actor.
 `crystallize.interval_seconds` defaults to 300, `homeostasis.interval_seconds`
 to 30, `blast_radius.interval_seconds` to 1800 and `challenge.interval_seconds`

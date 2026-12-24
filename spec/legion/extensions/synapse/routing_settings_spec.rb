@@ -81,13 +81,13 @@ RSpec.describe Legion::Extensions::Synapse, 'routing settings' do
     end
   end
 
-  it 'uses the measured window and configurable spike, drought and smoothing values' do
+  it 'allows immediate spikes at zero duration and uses the configured window, drought and smoothing values' do
     synapse.update(baseline_throughput: 1.0)
     quiet = client.create(source_function_id: 8, target_function_id: 9)
     quiet.update(baseline_throughput: 1.0)
     Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id)
     Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id, created_at: Time.now - 45)
-    homeostasis = { window_seconds: 30, spike_multiplier: 1.5, spike_duration_seconds: 30, drought_multiplier: 0.5, baseline_alpha: 1.0 }
+    homeostasis = { window_seconds: 30, spike_multiplier: 1.5, spike_duration_seconds: 0, drought_multiplier: 0.5, baseline_alpha: 1.0 }
     Legion::Settings.with_overlay(extensions: { synapse: { homeostasis: homeostasis } }) do
       expect(Legion::Extensions::Synapse::Actor::Homeostasis.allocate.action).to eq(spikes: 1, droughts: 1, updated: 2)
       expect(synapse.refresh.baseline_throughput).to eq(2.0)

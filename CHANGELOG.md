@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.49] - 2026-12-24
+### Fixed
+- Measure spike duration from the first consecutive elevated sample on each active route and version. A single burst no longer satisfies a positive duration, and sustained rates can qualify beyond one counting window.
+- Count silence across overlapping empty windows against the rate at the first empty sample, so sparse routes can reach their drought threshold while the stored moving average continues to decay.
+
 ## [0.4.48] - 2026-12-24
 ### Fixed
 - Keep GitHub closure facts and prior grades visible while requiring screened origin at both ends for independent use. An intervening unverified change cannot settle a pending forecast.
