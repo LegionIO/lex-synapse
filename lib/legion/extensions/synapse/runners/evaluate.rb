@@ -5,6 +5,7 @@ require 'legion/logging/helper'
 
 require 'legion/extensions/synapse/helpers/confidence'
 require 'legion/extensions/synapse/helpers/proposals'
+require 'legion/extensions/synapse/helpers/technical_canary'
 require 'legion/extensions/synapse/data'
 require 'legion/extensions/synapse/runners/propose'
 
@@ -28,9 +29,11 @@ module Legion
               return { success: false, error: 'synapse not active' }
             end
 
-            key = context[:evaluation_key] if context.key?(:relationship_input)
-            previous = existing_signal(synapse_id: synapse.id, key: key)
-            return recorded_decision(signal: previous, payload: payload) if previous
+            identity = evaluation_identity(synapse: synapse, context: context, payload: payload)
+            return { success: false, passed: false, reason: :unverified_event } unless identity
+
+            previous = existing_signal(synapse_id: synapse.id, key: identity[:key])
+            return recorded_decision(signal: previous, payload: payload, task_key: identity[:task_key]) if previous
 
             # Keep one mode through attention and transformation. A settings
             # reload must not elevate an observation while it is in flight.
@@ -59,10 +62,10 @@ module Legion
 
             elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - start_time
             signal_record, new_confidence = record_evaluation(
-              synapse: synapse, key: key, mode: mode, payload: payload, observed_at: observed_at, elapsed: elapsed,
+              synapse: synapse, identity: identity, mode: mode, payload: payload, observed_at: observed_at, elapsed: elapsed,
               attention: attention_result, transform: transform_result
             )
-            return recorded_decision(signal: signal_record, payload: payload) unless new_confidence
+            return recorded_decision(signal: signal_record, payload: payload, task_key: identity[:task_key]) unless new_confidence
 
             promoted = new_confidence > initial_confidence && new_confidence >= promotion_threshold &&
                        Legion::Extensions::Synapse::Helpers::Confidence.can_self_modify?(confidence: new_confidence)
@@ -147,6 +150,15 @@ module Legion
             end
           end
 
+          def evaluation_identity(synapse:, context:, payload:)
+            key = context[:evaluation_key] if context.key?(:relationship_input)
+            return { key: key } unless Legion::Extensions::Synapse::Helpers::TechnicalCanary.route?(synapse: synapse)
+            return if settings[:enabled] == false
+
+            event = Legion::Extensions::Synapse::Helpers::TechnicalCanary.evaluation_key(synapse: synapse, task_key: key, payload: payload)
+            { key: event, task_key: key } if event
+          end
+
           def existing_signal(synapse_id:, key:)
             return if key.nil?
             raise ArgumentError, 'evaluation_key must be a nonempty string' unless key.is_a?(String) && !key.strip.empty?
@@ -154,12 +166,14 @@ module Legion
             Legion::Data::Model::Synapse::SynapseSignal.first(synapse_id: synapse_id, evaluation_key: key)
           end
 
-          def record_evaluation(synapse:, key:, mode:, payload:, observed_at:, elapsed:, attention:, transform:)
+          def record_evaluation(synapse:, identity:, mode:, payload:, observed_at:, elapsed:, attention:, transform:)
+            key = identity[:key]
             pending = transform[:success] && (mode == :observe || !key.nil?)
             fields = { synapse_id: synapse.id, created_at: observed_at, passed_attention: attention[:observed_passed],
                        transform_success: transform[:success], latency_ms: elapsed, success_credit_pending: pending }
             if key
               decision = { mode: mode, passed: attention[:passed], transformed: transform[:transformed] == true }
+              decision[:task_key] = identity[:task_key] if identity[:task_key]
               if decision[:transformed] && transform[:result] != payload
                 decision[:result] = transform[:result]
               elsif transform[:success]
@@ -183,8 +197,10 @@ module Legion
             end
           end
 
-          def recorded_decision(signal:, payload:)
+          def recorded_decision(signal:, payload:, task_key:)
             decision = Legion::JSON.load(signal.evaluation_result)
+            return { success: false, passed: false, reason: :duplicate_event } unless decision[:task_key] == task_key
+
             if decision[:result_digest] && decision[:result_digest] != Digest::SHA256.hexdigest(Legion::JSON.dump(ordered_result(value: payload)))
               raise ArgumentError, 'the accepted evaluation key belongs to a different result'
             end

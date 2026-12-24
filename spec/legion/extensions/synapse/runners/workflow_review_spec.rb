@@ -88,6 +88,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
       Integer :master_id
       Integer :relationship_id
       String :status
+      String :function_args
       String :results
       String :payload
       String :tenant_id
@@ -138,6 +139,138 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
 
   def history(tenant_id: tenant, **)
     Legion::Extensions::Synapse::Client.new.workflow_reviews(tenant_id: tenant_id, since: Time.now - 3600, limit: 10)
+  end
+
+  context 'when the selected workflow measures a source change' do
+    let(:collector) { 'Legion::Extensions::Github::Runners::TechnicalEvents' }
+    let(:canary) { 'Legion::Extensions::Eval::Canary::Runners::Technical' }
+    let(:route) do
+      trigger = register(extension: 'github', runner: collector, function: 'collect')
+      action = register(extension: 'eval_canary', runner: canary, function: 'evaluate_change')
+      enroll(trigger: trigger, action: action, name: 'github.technical.eval', relationship_type: 'technical_canary')
+    end
+    let(:integration) { Legion::Extensions::Synapse::Integration }
+
+    def measurement(number:, tenant_id: tenant, success: true, repository: 'Example/widgets')
+      source = "github:#{repository}:pull:#{number}"
+      revision = number.to_s(16).rjust(40, '0')
+      checks = { passed: success ? 1 : 0, failed: success ? 0 : 1, pending: 0, skipped: 0 }
+      event = { source: 'github', kind: 'merged_pull_request', repository: repository, number: number, head_sha: revision, checks: checks,
+                source_id: source, revision: revision, event_id: "#{source}:#{revision}" }
+      payload = { success: true, repository: repository, events: [event] }
+      parent = tasks.create(function_id: route.source_function_id, status: 'task.completed', tenant_id: tenant_id, results: Legion::JSON.dump(payload))
+      { relationship_id: route.relationship_id, payload: payload, evaluation_key: "task:#{parent.id}:relationship:#{route.relationship_id}:child:0" }
+    end
+
+    def score(number:, success:, verified: true, tenant_id: tenant, repository: 'Example/widgets')
+      data = measurement(number: number, tenant_id: tenant_id, success: success, repository: repository)
+      event = data.dig(:payload, :events, 0)
+      decision = integration.evaluate_relationship(**data)
+      parent = tasks.order(:id).last
+      child = tasks.create(function_id: route.target_function_id, parent_id: parent.id, master_id: parent.id,
+                           relationship_id: route.relationship_id, tenant_id: tenant_id, status: success ? 'task.completed' : 'task.failed',
+                           function_args: parent.results)
+      output = { success: success, verified: verified, case_id: event[:source_id], candidate_id: event[:revision], head_sha: event[:head_sha],
+                 checks: event[:checks], task_id: child.id, parent_id: parent.id, relationship_id: route.relationship_id,
+                 status: child.status, repository: repository, event_id: event[:event_id], evidence_id: event[:event_id], score: success ? 1 : 0 }
+      yield(output, child) if block_given?
+      child.update(results: Legion::JSON.dump(output))
+      identity = { task_id: child.id, runner_class: canary, function: 'evaluate_change' }
+      integration.attach_task(signal_id: decision.fetch(:signal_id), **identity)
+      integration.record_outcome(outcome: success ? :success : :failed, **identity)
+      child
+    end
+
+    it 'reuses the same Tasker decision, rejects a second parent for the same event, and separates tenants' do
+      first = measurement(number: 7)
+      prior = integration.evaluate_relationship(**first)
+      expect(prior).to include(allowed: true, result: first[:payload])
+      expect(integration.evaluate_relationship(**first)).to eq(prior)
+      expect(integration.evaluate_relationship(**measurement(number: 7))).to include(allowed: false)
+      expect(integration.evaluate_relationship(**measurement(number: 7, tenant_id: 'other'))).to include(allowed: true)
+      expect(signals.count).to eq(2)
+    end
+
+    it 'rejects untracked inputs and prevents the canary from changing the measuring rule' do
+      data = measurement(number: 8)
+      expect(integration.evaluate_relationship(**data.except(:evaluation_key))).to include(allowed: false)
+      expect(integration.evaluate_relationship(**data, payload: { success: true, events: [] })).to include(allowed: false)
+      expect(signals.count).to eq(0)
+      route.update(confidence: 0.93)
+      expect(client.mutate(synapse_id: route.id, mutation_type: 'route_changed', changes: { routing_strategy: 'round_robin' },
+                           trigger: 'manual')).to include(success: false)
+      expect(client.handle_pain(synapse_id: route.id)).to include(success: false)
+      expect(route.refresh.confidence).to eq(0.93)
+      expect(integration.evaluate_relationship(**data)).to include(allowed: true)
+      expect(route.refresh.version).to eq(1)
+      expect(proposals.count).to be_zero
+    end
+
+    it 'requires the fixed collector, evaluation function and untransformed payload on an enabled route' do
+      data = measurement(number: 10)
+      Legion::Settings.with_overlay(extensions: { synapse: { enabled: false } }) do
+        expect(integration.evaluate_relationship(**data)).to include(allowed: false)
+      end
+      edge = Legion::Data::Model::Relationship[route.relationship_id]
+      edge.update(transformation: '{}')
+      expect(client.enroll_relationship(relationship_id: edge.id)).to include(reason: :invalid_canary)
+      expect(integration.evaluate_relationship(**data)).to include(allowed: false)
+      edge.update(transformation: nil)
+      Legion::Data::Model::Function[edge.action_id].update(name: 'another')
+      expect(integration.evaluate_relationship(**data)).to include(allowed: false)
+      expect(signals.count).to be_zero
+    end
+
+    it 'leaves malformed grades neutral on delivery, reconciliation and review' do
+      score(number: 1, success: true) { |report| report[:score] = 0.0 }
+      score(number: 2, success: true) { |report| report[:head_sha] = 'different' }
+      score(number: 3, success: false) { |report| report[:evidence_id] = 'unknown' }
+      score(number: 4, success: false) { |_, child| child.update(function_args: '{}') }
+      score(number: 5, success: true) { |report| report[:status] = 'task.failed' }
+      expect(integration.recover_outcomes(limit: 10)).to include(recorded: 0)
+      expect(assess).to include(measured: false, checks: [])
+      expect(route.refresh.confidence).to eq(0.7)
+      expect(client.report(synapse_id: route.id)).to include(neutral_outcomes_24h: 5, unresolved_signals_24h: 0)
+    end
+
+    it 'grades only verified independent changes, and keeps unmeasured executions neutral' do
+      score(number: 1, success: false, verified: false)
+      expect(route.refresh.confidence).to eq(0.7)
+      ids = [score(number: 2, success: false).id, score(number: 3, success: false).id]
+      expect(route.refresh.confidence).to eq(0.6)
+      commit_review(job: review, result: assess)
+      expect(client.run_challenge_cycle).to include(challenged: 1)
+      expect(history[:checks]).to contain_exactly(include(task_ids: ids, failures: 2))
+      score(number: 4, success: true, verified: false)
+      expect(client.run_challenge_cycle).to include(resolved: 0)
+      score(number: 5, success: true)
+      expect(client.run_challenge_cycle).to include(resolved: 1)
+      expect(verdicts.first.outcome).to eq('incorrect')
+    end
+
+    it 'never combines or closes a repository failure streak with a different repository' do
+      score(number: 1, success: false)
+      score(number: 1, success: false, repository: 'Example/other')
+      expect(assess[:checks]).to be_empty
+      score(number: 2, success: false)
+      commit_review(job: review, result: assess)
+      expect(client.run_challenge_cycle[:challenged]).to eq(1)
+      expect(history[:checks]).to contain_exactly(include(repository: 'Example/widgets', failures: 2))
+      score(number: 2, success: false, repository: 'Example/other')
+      second = delivery(route: review_route, status: 'task.queued')
+      commit_review(job: second, result: assess(job: second))
+      expect(client.run_challenge_cycle).to include(challenged: 1, resolved: 0)
+      recovery = score(number: 3, success: true, repository: 'Example/other')
+      expect(client.run_challenge_cycle[:resolved]).to eq(1)
+      third = delivery(route: review_route, status: 'task.queued')
+      commit_review(job: third, result: assess(job: third))
+      expect(history[:checks]).to contain_exactly(include(repository: 'Example/widgets', failures: 2))
+      expect(history[:checks].first).not_to have_key(:challenge_outcome)
+      expect(history[:recoveries]).to contain_exactly(include(repository: 'Example/other', recovery_id: recovery.id, challenge_outcome: 'incorrect'))
+      score(number: 3, success: false)
+      expect(client.run_challenge_cycle[:resolved]).to eq(1)
+      expect(verdicts.order(:id).select_map(:outcome)).to eq(%w[correct incorrect])
+    end
   end
 
   it 'distinguishes a completed idle review from no review without exposing another tenant or the saved task contents' do

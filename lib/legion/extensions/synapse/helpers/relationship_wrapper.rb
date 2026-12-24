@@ -2,6 +2,7 @@
 
 require 'legion/extensions/synapse/data'
 require 'legion/extensions/synapse/helpers/confidence'
+require 'legion/extensions/synapse/helpers/technical_canary'
 require 'legion/data/model'
 require 'legion/json'
 require 'legion/logging/helper'
@@ -50,6 +51,10 @@ module Legion
 
               Legion::Data::Model::Relationship.where(id: synapse.relationship_id)
                                                .where(Sequel.|({ relationship_type: REVIEW_TYPE }, { name: REVIEW_NAME })).any?
+            end
+
+            def fixed_route?(synapse:, **)
+              review_route?(synapse: synapse) || Legion::Extensions::Synapse::Helpers::TechnicalCanary.route?(synapse: synapse)
             end
 
             # Tasker uses the same activation boundary before dispatching a
@@ -123,10 +128,11 @@ module Legion
 
               source, target = registered_functions(row: row)
               return { success: false, reason: :unavailable } unless source && target && target[:remote_invocable]
+              return { success: false, reason: :invalid_canary } unless valid_canary_binding?(row: row, source: source, target: target)
 
               review = review_destination?(row: row, target: target)
               cutoff = review_cutoff(options: row[:options]) if review
-              return { success: false, reason: :invalid_review } if review && (!cutoff || !review_edge?(row: row, source: source, target: target))
+              return { success: false, reason: :invalid_review } if review && !review_edge?(row: row, source: source, target: target, cutoff: cutoff)
 
               routes = Legion::Data::Model::Synapse::Synapse.where(relationship_id: row.id).limit(2).all
               return { success: false, reason: :conflicting_route } unless compatible_routes?(routes: routes, row: row, review: review)
@@ -142,12 +148,21 @@ module Legion
               matches.values_at(*ids)
             end
 
+            def valid_canary_binding?(row:, source:, target:)
+              canary = Legion::Extensions::Synapse::Helpers::TechnicalCanary
+              return true unless row[:name] == canary::NAME || row[:relationship_type] == canary::TYPE || target[:namespace] == canary::TARGET
+              return false unless canary.valid?(row: row, source: source, target: target)
+
+              Legion::Data::Model::Synapse::Synapse.where(relationship_id: row.id).exclude(attention: nil, transform: nil).none?
+            end
+
             def review_destination?(row:, target:)
               row[:name] == REVIEW_NAME || row[:relationship_type] == REVIEW_TYPE ||
                 (target[:namespace] == REVIEW_TARGET && target[:name] == REVIEW_FUNCTION)
             end
 
-            def review_edge?(row:, source:, target:)
+            def review_edge?(row:, source:, target:, cutoff:)
+              return false if cutoff.nil?
               return false unless row[:name] == REVIEW_NAME && row[:relationship_type] == REVIEW_TYPE
               return false if row[:active] && row[:status] != 'active'
               return false if row[:chain_id] || row[:debug]

@@ -95,7 +95,7 @@ module Legion
             signals = Sequel[:synapse_signals]
             return unless valid_evidence?(inputs: inputs)
 
-            @review.observations(tenant_id: inputs.fetch(:tenant_id))
+            @review.observations(tenant_id: inputs.fetch(:tenant_id), repository: inputs[:repository])
                    .where(signals[:synapse_id] => proposal.synapse_id, Sequel[:synapses][:version] => inputs.fetch(:version),
                           Sequel[:tasks][:relationship_id] => inputs.fetch(:relationship_id),
                           signals[:target_runner_class] => inputs.fetch(:runner_class), signals[:target_function] => inputs.fetch(:function))

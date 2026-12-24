@@ -127,7 +127,7 @@ module Legion
             empty
           end
 
-          def observations(tenant_id:, **)
+          def observations(tenant_id:, repository: nil, **)
             tasks = Sequel[:tasks]
             signals = Sequel[:synapse_signals]
             wrapper = Legion::Extensions::Synapse::Helpers::RelationshipWrapper
@@ -135,19 +135,32 @@ module Legion
             failure = { tasks[:status] => %w[task.failed task.exception], signals[:downstream_outcome] => 'failed' }
             changed = Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: signals[:synapse_id])
                                                                    .where(Sequel[:synapse_mutations][:created_at] >= signals[:created_at])
-            deliveries.where(tasks[:tenant_id] => tenant_id).where(Sequel.|(success, failure))
-                      .exclude(changed.exists)
-                      .exclude(Sequel[:relationships][:relationship_type] => wrapper::REVIEW_TYPE)
-                      .exclude(signals[:target_runner_class] => wrapper::REVIEW_TARGET, signals[:target_function] => wrapper::REVIEW_FUNCTION)
-                      .exclude(Sequel[:source][:namespace] => wrapper::REVIEW_TARGET, Sequel[:source][:name] => wrapper::REVIEW_FUNCTION)
+            rows = repository_scope(rows: deliveries, repository: repository, tenant_id: tenant_id)
+            rows.where(tasks[:tenant_id] => tenant_id).where(Sequel.|(success, failure))
+                .exclude(changed.exists)
+                .exclude(Sequel[:relationships][:relationship_type] => wrapper::REVIEW_TYPE)
+                .exclude(signals[:target_runner_class] => wrapper::REVIEW_TARGET, signals[:target_function] => wrapper::REVIEW_FUNCTION)
+                .exclude(Sequel[:source][:namespace] => wrapper::REVIEW_TARGET, Sequel[:source][:name] => wrapper::REVIEW_FUNCTION)
           end
 
           def valid_key?(row:, **)
             key = row[:evaluation_key]
+            if row[:relationship_type] == Legion::Extensions::Synapse::Helpers::TechnicalCanary::TYPE
+              return !Legion::Extensions::Synapse::Helpers::TechnicalCanary.measured_repository(row: row).nil?
+            end
+
             prefix = "task:#{row[:parent_id]}:relationship:#{row[:relationship_id]}:child:"
             return key == "#{prefix}0" if row[:synapse_id] == review_route_id
 
             key.is_a?(String) && key.start_with?(prefix) && key.delete_prefix(prefix).match?(/\A\d+\z/)
+          end
+
+          def measured_outcome(signal:, **)
+            row = deliveries.where(Sequel[:synapse_signals][:id] => signal.id, Sequel[:tasks][:id] => signal.task_id).first
+            return unless row && %w[task.completed task.failed task.exception].include?(row[:target_status])
+            return :unverified unless Legion::Extensions::Synapse::Helpers::TechnicalCanary.measured_repository(row: row)
+
+            row[:target_status] == 'task.completed' ? :success : :failed
           end
 
           # Sliding a bounded history window past the start of a streak must
@@ -155,20 +168,29 @@ module Legion
           def prior_review(entry:, tenant_id:, **)
             proposals = Sequel[:synapse_proposals]
             signals = Sequel[:synapse_signals]
-            previous = Legion::Data::Model::Synapse::SynapseProposal.join(:synapse_signals, id: proposals[:signal_id])
-                                                                    .join(:tasks, id: signals[:task_id])
-                                                                    .where(proposals[:synapse_id]     => entry[:synapse_id],
-                                                                           proposals[:proposal_type]  => 'workflow_review',
-                                                                           Sequel[:tasks][:tenant_id] => tenant_id)
-                                                                    .select_all(:synapse_proposals).reverse_order(proposals[:id]).first
+            candidates = Legion::Data::Model::Synapse::SynapseProposal.join(:synapse_signals, id: proposals[:signal_id])
+                                                                      .join(:tasks, id: signals[:task_id])
+                                                                      .where(proposals[:synapse_id]     => entry[:synapse_id],
+                                                                             proposals[:proposal_type]  => 'workflow_review',
+                                                                             Sequel[:tasks][:tenant_id] => tenant_id)
+                                                                      .select_all(:synapse_proposals).reverse_order(proposals[:id])
+            previous = repository_scope(rows: candidates, repository: entry[:repository], tenant_id: tenant_id).first
             return unless previous && json_load(previous.inputs)[:version] == entry[:version]
 
-            successes = observations(tenant_id: tenant_id).where(signals[:synapse_id] => entry[:synapse_id], signals[:downstream_outcome] => 'success')
-                                                          .where(signals[:id] > previous.signal_id).where(signals[:id] < entry[:episode_signal_id])
+            successes = observations(tenant_id: tenant_id, repository: entry[:repository])
+                        .where(signals[:synapse_id] => entry[:synapse_id], signals[:downstream_outcome] => 'success')
+                        .where(signals[:id] > previous.signal_id).where(signals[:id] < entry[:episode_signal_id])
             previous unless successes.limit(@policy[:history_limit]).all.any? { |row| valid_key?(row: row) }
           end
 
           private
+
+          def repository_scope(rows:, repository:, tenant_id:)
+            return rows unless repository
+
+            prefix = Legion::Extensions::Synapse::Helpers::TechnicalCanary.scope(tenant_id: tenant_id, repository: repository)
+            rows.where(Sequel.like(Sequel[:synapse_signals][:evaluation_key], "#{prefix}%"))
+          end
 
           def recent_findings(row:, limit:, since:, include_reviews:)
             verified_report(row: row).transform_values do |entries|
@@ -254,15 +276,28 @@ module Legion
               .select(signals[:id].as(:signal_id), signals[:synapse_id], signals[:task_id], signals[:downstream_outcome],
                       signals[:created_at], signals[:evaluation_key], tasks[:parent_id], tasks[:master_id], tasks[:relationship_id],
                       tasks[:tenant_id], target[:namespace].as(:runner_class), target[:name].as(:function), routes[:version])
+              .select_append(*measurement_fields)
               .naked
+          end
+
+          def measurement_fields
+            edges = Sequel[:relationships]
+            # Keep ordinary business results out of the technical review.
+            condition = { edges[:relationship_type] => Legion::Extensions::Synapse::Helpers::TechnicalCanary::TYPE }
+            [edges[:relationship_type], edges[:name].as(:relationship_name), Sequel[:tasks][:status].as(:target_status),
+             Sequel[:source][:namespace].as(:source_runner), Sequel[:source][:name].as(:source_function),
+             Sequel.case({ condition => Sequel[:parents][:results] }, nil).as(:canary_source),
+             Sequel.case({ condition => Sequel[:tasks][:function_args] }, nil).as(:canary_input),
+             Sequel.case({ condition => Sequel[:tasks][:results] }, nil).as(:canary_result),
+             Sequel.case({ condition => Sequel[:synapse_signals][:evaluation_result] }, nil).as(:canary_claim)]
           end
 
           def summarize(tenant_id:, review_task_id:, through_signal_id: nil, review_signal_id: nil)
             candidates = observations(tenant_id: tenant_id)
             candidates = candidates.where(Sequel[:synapse_signals][:id] <= through_signal_id) if through_signal_id
             rows = candidates.reverse_order(Sequel[:synapse_signals][:id]).limit(@policy[:history_limit]).all
-            rows = rows.select { |row| valid_key?(row: row) }.uniq { |row| row[:task_id] }
-            episodes = rows.group_by { |row| row[:synapse_id] }.values.filter_map do |history|
+            rows = rows.filter_map { |row| observation(row: row) }.uniq { |row| row[:task_id] }
+            episodes = rows.group_by { |row| row.values_at(:synapse_id, :repository) }.values.filter_map do |history|
               episode(history: history.reverse, review_task_id: review_task_id)
             end
             recoveries, checks = episodes.partition { |entry| entry.key?(:recovery_id) }
@@ -270,6 +305,15 @@ module Legion
             # A queued review can see deliveries accepted after its own signal.
             result[:through_signal_id] = rows.first[:signal_id] if review_signal_id && rows.any? && rows.first[:signal_id] > review_signal_id
             result
+          end
+
+          def observation(row:)
+            if row[:relationship_type] == Legion::Extensions::Synapse::Helpers::TechnicalCanary::TYPE
+              repository = Legion::Extensions::Synapse::Helpers::TechnicalCanary.measured_repository(row: row)
+              row.merge(repository: repository) if repository
+            elsif valid_key?(row: row)
+              row
+            end
           end
 
           def episode(history:, review_task_id:)
@@ -282,7 +326,7 @@ module Legion
             return if failures.size < @policy[:min_failures]
 
             recovery = history[last + 1]
-            entry = failures.last.slice(:synapse_id, :relationship_id, :runner_class, :function, :version)
+            entry = failures.last.slice(:synapse_id, :relationship_id, :runner_class, :function, :version, :repository)
             entry.merge!(review_task_id: review_task_id, failures: failures.size, episode_signal_id: failures.first[:signal_id],
                          task_ids: failures.last(@policy[:citation_limit]).map { |row| row[:task_id] },
                          latest_at: (recovery || failures.last)[:created_at].to_i)

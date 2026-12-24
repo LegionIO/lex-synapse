@@ -48,7 +48,7 @@ module Legion
             total_recent = counts.values.sum
             successful = counts.fetch('success', 0)
             failed = counts.fetch('failed', 0)
-            neutral = Legion::Data::Model::Synapse::SynapseSignal::NEUTRAL_OUTCOMES.sum { |kind| counts.fetch(kind, 0) }
+            neutral = Legion::Data::Model::Synapse::SynapseSignal::NEUTRAL_OUTCOMES.sum(counts.fetch('unverified', 0)) { |kind| counts.fetch(kind, 0) }
             completed = successful + failed
             unresolved = total_recent - completed - neutral
             success_rate = completed.positive? ? (successful.to_f / completed).round(4) : nil

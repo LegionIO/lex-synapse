@@ -98,7 +98,8 @@ module Legion
             end
             log.debug { "record_outcome task_id=#{task_id} outcome=#{outcome} runner=#{runner_class} function=#{function}" }
             target = { task_id: task_id, target_runner_class: runner_class.to_s, target_function: function.to_s }
-            matches = Legion::Data::Model::Synapse::SynapseSignal.unscored.where(target).select(:id, :synapse_id, :task_id, :success_credit_pending)
+            matches = Legion::Data::Model::Synapse::SynapseSignal.unscored.where(target).select(:id, :synapse_id, :task_id, :success_credit_pending,
+                                                                                                :evaluation_key)
             recorded = matches.all.sum { |signal| apply_outcome(signal: signal, outcome: outcome) }
             elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
             if recorded.positive?
@@ -130,7 +131,8 @@ module Legion
                                       { signals[:downstream_outcome] => neutral, tasks[:status] => scored }))
                       .where(routes[:relationship_id] => tasks[:relationship_id], routes[:target_function_id] => tasks[:function_id],
                              signals[:target_runner_class] => Sequel[:runners][:namespace], signals[:target_function] => Sequel[:functions][:name])
-                      .select(signals[:id], signals[:synapse_id], signals[:task_id], signals[:success_credit_pending], tasks[:status].as(:target_status))
+                      .select(signals[:id], signals[:synapse_id], signals[:task_id], signals[:success_credit_pending],
+                              signals[:evaluation_key], tasks[:status].as(:target_status))
                       .order(signals[:id]).limit(limit).all
             recorded = pending.sum do |signal|
               apply_outcome(signal: signal, outcome: task_outcome(status: signal[:target_status]))
@@ -162,8 +164,6 @@ module Legion
           end
 
           def apply_outcome(signal:, outcome:)
-            return record_success(signal: signal) if outcome == :success
-
             if Legion::Data::Model::Synapse::SynapseSignal::NEUTRAL_OUTCOMES.include?(outcome.to_s)
               # Preserve eligibility for a later receipt, including legacy
               # observation mode, without crediting or penalizing this task.
@@ -171,6 +171,13 @@ module Legion
                                                                 .update(downstream_outcome: outcome.to_s)
             end
 
+            if Legion::Extensions::Synapse::Helpers::TechnicalCanary.keyed?(key: signal.evaluation_key)
+              observed = Legion::Extensions::Synapse::Helpers::WorkflowReview.new.measured_outcome(signal: signal)
+              return 0 unless observed && (observed == outcome || observed == :unverified)
+
+              return record_outcome_once(signal: signal, outcome: observed)
+            end
+            return record_outcome_once(signal: signal, outcome: outcome) if outcome == :success
             return 0 unless outcome == :failed
 
             result = Legion::Extensions::Synapse::Client.new.handle_pain(
@@ -179,16 +186,17 @@ module Legion
             result[:success] && !result[:duplicate] ? 1 : 0
           end
 
-          def record_success(signal:)
+          def record_outcome_once(signal:, outcome:)
             # Only the outcome claim and its confidence credit are atomic; pain/revert
             # never run within an outer outcome transaction.
             signal.db.transaction do
               changed = Legion::Data::Model::Synapse::SynapseSignal.unscored.where(id: signal.id).update(
-                downstream_outcome: 'success', success_credit_pending: false
+                downstream_outcome: outcome.to_s, success_credit_pending: false
               )
-              if changed.positive? && signal.success_credit_pending
+              if changed.positive? && signal.success_credit_pending && outcome != :unverified
                 synapse = Legion::Data::Model::Synapse::Synapse[signal.synapse_id]
-                Legion::Extensions::Synapse::Helpers::Confidence.adjust_persisted(synapse: synapse, event: :success)
+                event = outcome == :success ? :success : :failure
+                Legion::Extensions::Synapse::Helpers::Confidence.adjust_persisted(synapse: synapse, event: event)
               end
               changed
             end

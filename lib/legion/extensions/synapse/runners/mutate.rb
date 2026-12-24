@@ -3,6 +3,7 @@
 require 'legion/logging/helper'
 
 require 'legion/extensions/synapse/data'
+require 'legion/extensions/synapse/helpers/technical_canary'
 
 module Legion
   module Extensions
@@ -22,6 +23,10 @@ module Legion
               log.warn("#{__method__} rejected synapse_id=#{synapse_id} reason=not_found")
               return { success: false, error: 'synapse not found' }
             end
+            if Legion::Extensions::Synapse::Helpers::TechnicalCanary.route?(synapse: synapse)
+              return { success: false, error: 'a technical canary has a fixed measurement contract' }
+            end
+
             unless VALID_MUTATION_TYPES.include?(mutation_type)
               log.warn("mutate rejected synapse_id=#{synapse_id} invalid mutation_type=#{mutation_type}")
               return { success: false, error: "invalid mutation_type: #{mutation_type}" }

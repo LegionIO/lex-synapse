@@ -395,6 +395,40 @@ Completed reviews and grades remain available after re-enabling. Status and
 preview leave the cutoff alone. Older relationships without options keep their
 original behavior until re-enabled. Other workflows keep their own options.
 
+### Evaluate real GitHub changes
+
+The optional `github.technical.eval` workflow supplies independent observations
+for review. Use a host with the `github-eval` workflow command, GitHub 0.3.10,
+Eval 0.3.16, Scheduler 0.4.2, Tasker 0.4.3 and Synapse 0.4.44 or later. Enable
+`extensions.github.technical_events.enabled` and `extensions.eval.canary.enabled`,
+configure `extensions.github.technical_events.repositories` and start the
+upgraded workers before enabling the workflow.
+
+```sh
+legionio workflow github-eval --dry-run
+legionio workflow github-eval --enable
+legionio workflow github-eval --history --json
+```
+
+Scheduler invokes GitHub's `TechnicalEvents#collect` for each configured
+repository. Tasker forwards one recorded change to Eval's
+`Canary::Runners::Technical#evaluate_change`. Synapse uses the existing
+unique signal key to associate that change with its original Tasker parent.
+Repeating the same parent reuses its decision. A later poll of the same
+revision cannot trigger another evaluation for the same tenant.
+
+The `technical_canary` relationship has a fixed source, destination and
+argument shape. Synapse cannot replace its filter, transform or route.
+An open issue is a neutral observation. A merged pull request contributes a
+measurement only when its stored check evidence agrees with the completed
+evaluation. A worker exception or conflicting result is unverified. Neither
+changes confidence or grades a prediction.
+
+When a GAIA review runs, it groups these deliveries by tenant, route version
+and repository. A later passing change in that repository ends the streak.
+That result makes no claim about whether an earlier defect was repaired.
+Use `legionio workflow github-eval --disable` to stop this workflow.
+
 ## Data Model
 
 Synapse owns its migrations and the five models under `Legion::Data::Model::Synapse`.

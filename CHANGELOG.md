@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.44] - 2026-12-24
+### Added
+- Measure the explicitly enrolled GitHub change evaluation route through Tasker. Keep one decision per tenant, repository and source revision across polls and restarts.
+- Keep the target and evaluation rule fixed. Match each result against the committed source, dispatched arguments and required checks. Open issues and unverified deliveries earn no credit or penalty.
+- Include `repository` on technical workflow findings. Only a later independently evaluated change in the same repository can grade a prediction or close a streak. Ordinary workflows retain their existing rules.
+
 ## [0.4.43] - 2026-12-23
 ### Added
 - Inspect one installed relationship with `Client#relationship_status` and opt it in with `Client#enroll_relationship`. Both verify the active catalog and existing route. Repeated enrollment preserves confidence, history and operator decisions.

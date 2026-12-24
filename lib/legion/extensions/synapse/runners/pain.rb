@@ -4,6 +4,7 @@ require 'legion/logging/helper'
 
 require 'legion/extensions/synapse/helpers/confidence'
 require 'legion/extensions/synapse/data'
+require 'legion/extensions/synapse/helpers/technical_canary'
 require 'legion/extensions/synapse/runners/revert'
 
 module Legion
@@ -21,6 +22,10 @@ module Legion
             unless synapse
               log.warn("#{__method__} rejected synapse_id=#{synapse_id} reason=not_found")
               return { success: false, error: 'synapse not found' }
+            end
+
+            if Legion::Extensions::Synapse::Helpers::TechnicalCanary.route?(synapse: synapse)
+              return { success: false, error: 'a technical canary requires a verified destination outcome' }
             end
 
             log.debug { "handle_pain synapse_id=#{synapse_id} task_id=#{task_id} signal_id=#{signal_id}" }
