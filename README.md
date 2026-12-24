@@ -492,6 +492,9 @@ unverified deliveries never grade it. For a historical comparison,
 `status: 'verified_closure'` describes what happened, while
 `eligible_reference` additionally requires both current origin checks.
 A recorded vote remains historical if either side loses eligibility.
+If another forecast starts while the earlier source is unavailable, the
+earlier one can still use that next source as its answer. It cannot claim
+the later forecast's subsequent delivery when its local receipt returns.
 
 If both stored receipts for a delivery predate origin fields, the optional
 GitHub reader can confirm a local recheck for that exact parent. Use

@@ -214,6 +214,7 @@ module Legion
             grade = inputs[:prediction] == observed ? 'correct' : 'incorrect'
             transaction(source: source) do
               next false unless current?(source: @observations.fetch(result[:signal_id]))
+              next false if claimed_by_later_forecast?(proposal: proposal, source: source, result: result)
 
               owned = Legion::Data::Model::Synapse::SynapseProposal.where(
                 id: proposal.id, status: 'pending', challenge_state: 'review_only', inputs: proposal.inputs, output: proposal.output
@@ -228,6 +229,21 @@ module Legion
                        "status=#{result[:status]} grade=#{grade} backfill=#{result[:backfill]}")
               true
             end
+          end
+
+          # A stale source cannot block a fresh question. If its evidence
+          # returns later it may still use the newer source as its answer,
+          # but never a delivery beyond that question on the same route.
+          def claimed_by_later_forecast?(proposal:, source:, result:)
+            return false unless source[:kind] == 'merged_pull_request'
+
+            anchors = @observations.values.filter_map do |row|
+              next unless row[:kind] == source[:kind] && row[:signal_id] < result[:signal_id]
+
+              row[:signal_id] if scope(row: row) == scope(row: source)
+            end
+            Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: proposal.synapse_id, proposal_type: 'issue_reference',
+                                                                signal_id: anchors).where(Sequel[:id] > proposal.id).any?
           end
 
           def evidence(proposal:)

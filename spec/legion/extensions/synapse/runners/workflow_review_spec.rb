@@ -283,6 +283,35 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
         expect(integration.recover_outcomes(limit: 10)).to include(recorded: 0)
       end
 
+      it 'does not reuse one target when the origin of two pending changes expires in turn' do
+        reader = double('local GitHub reader')
+        stub_const('Legion::Extensions::Github::Helpers::TechnicalOrigin', reader)
+        active = []
+        allow(reader).to receive(:read) do |parent_id:, **|
+          { origin_status: active.include?(parent_id) ? 'screened' : 'unverified' }
+        end
+
+        first = record_reference(number: 2, origin: :legacy)
+        active << first.parent_id
+        expect(client.run_challenge_cycle[:challenged]).to eq(1)
+        second = record_reference(number: 3, origin: :legacy)
+        active.replace([second.parent_id])
+        expect(client.run_challenge_cycle).to include(challenged: 1, resolved: 0)
+        answer = record_reference(number: 4, issue: 5, origin: :legacy)
+        active << answer.parent_id
+        expect(client.run_challenge_cycle[:resolved]).to eq(1)
+        active.replace([first.parent_id, answer.parent_id])
+        expect(client.run_challenge_cycle[:resolved]).to eq(0)
+
+        active << second.parent_id
+        expect(client.run_challenge_cycle[:resolved]).to eq(1)
+        graded = issue_rows.select { |row| row[:challenge_outcome] }
+        expect(graded.map { |row| row.values_at(:source_task_id, :task_id) }).to contain_exactly(
+          [first.id, second.id], [second.id, answer.id]
+        )
+        expect(client.run_challenge_cycle[:resolved]).to eq(0)
+      end
+
       it 'leaves all questions on a busy route for the next cycle without claiming a vote' do
         first = record_reference(number: 1)
         second = record_reference(number: 1, repository: 'Example/second')
