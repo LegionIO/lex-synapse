@@ -246,6 +246,7 @@ module Legion
             # Diagnostics and malformed model replies cannot become a live
             # rule through a subsequent low-impact conflict check.
             review_only ||= trigger == 'proactive' || !concrete_rule?(type: proposal_type, candidate: Legion::JSON.load(output))
+            review_only ||= Legion::Extensions::Synapse::Helpers::RelationshipWrapper.rule_change_blocked?(synapse: synapse, type: proposal_type)
             proposal = Legion::Data::Model::Synapse::SynapseProposal.create(
               synapse_id:      synapse.id,
               signal_id:       signal_id,

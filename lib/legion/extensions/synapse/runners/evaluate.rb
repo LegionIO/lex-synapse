@@ -5,6 +5,7 @@ require 'legion/logging/helper'
 
 require 'legion/extensions/synapse/helpers/confidence'
 require 'legion/extensions/synapse/helpers/proposals'
+require 'legion/extensions/synapse/helpers/relationship_wrapper'
 require 'legion/extensions/synapse/helpers/technical_canary'
 require 'legion/extensions/synapse/data'
 require 'legion/extensions/synapse/runners/propose'
@@ -32,6 +33,12 @@ module Legion
             identity = evaluation_identity(synapse: synapse, context: context, payload: payload)
             return { success: false, passed: false, reason: :unverified_event } unless identity
 
+            declared = context.key?(:relationship_input) ? Legion::Extensions::Synapse::Helpers::RelationshipWrapper.declared_rules(synapse: synapse) : {}
+            unless declared
+              log.warn("evaluate rejected synapse_id=#{synapse.id} reason=stale_relationship")
+              return { success: false, passed: false, reason: :stale_relationship }
+            end
+
             previous = existing_signal(synapse_id: synapse.id, key: identity[:key])
             return recorded_decision(signal: previous, payload: payload, task_key: identity[:task_key]) if previous
 
@@ -43,21 +50,14 @@ module Legion
             start_time = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond)
 
             log.debug { "evaluate synapse_id=#{synapse.id} confidence=#{initial_confidence} mode=#{mode}" }
-            input = context.fetch(:relationship_input, payload)
-            attention_result = check_attention(synapse, input, mode, conditioner_client)
-            # Unavailable execution is not evidence for confidence or proposal learning.
-            log.debug { "evaluate attention measured=#{attention_result[:observed_passed]} passed=#{attention_result[:passed]}" }
-            transform_result = if attention_result[:unavailable]
-                                 attention_result
-                               elsif attention_result[:passed] && %i[transform autonomous].include?(mode)
-                                 run_transform(synapse, payload, transformer_client, input: input)
-                               else
-                                 { success: attention_result[:passed], result: payload }
-                               end
-
+            attention_result, transform_result = evaluate_rules(
+              synapse: synapse, payload: payload, input: context.fetch(:relationship_input, payload), declared: declared,
+              mode: mode, conditioner_client: conditioner_client, transformer_client: transformer_client
+            )
+            # Unavailable execution provides no evidence for learning.
             if transform_result[:unavailable]
               return unavailable_result(mode: mode, payload: payload, passed: attention_result[:passed], error: transform_result[:error],
-                                        start_time: start_time)
+                                        start_time: start_time, passthrough: mode == :observe && declared.empty?)
             end
 
             elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - start_time
@@ -67,9 +67,7 @@ module Legion
             )
             return recorded_decision(signal: signal_record, payload: payload, task_key: identity[:task_key]) unless new_confidence
 
-            promoted = new_confidence > initial_confidence && new_confidence >= promotion_threshold &&
-                       Legion::Extensions::Synapse::Helpers::Confidence.can_self_modify?(confidence: new_confidence)
-            if (mode == :autonomous || promoted) && Legion::Extensions::Synapse::Helpers::Proposals.reactive?
+            if reactive?(mode: mode, initial: initial_confidence, current: new_confidence, threshold: promotion_threshold)
               propose_reactive(
                 synapse: synapse, payload: payload, signal_id: signal_record.id,
                 attention_result: attention_result, transform_result: transform_result,
@@ -82,6 +80,26 @@ module Legion
           end
 
           private
+
+          def evaluate_rules(synapse:, payload:, input:, declared:, mode:, conditioner_client:, transformer_client:)
+            attention = check_attention(rule: declared.fetch(:attention, synapse.attention), payload: input,
+                                        observe: mode == :observe && !declared.key?(:attention), conditioner_client: conditioner_client)
+            log.debug { "evaluate attention measured=#{attention[:observed_passed]} passed=#{attention[:passed]}" }
+            return [attention, attention] if attention[:unavailable]
+
+            unless attention[:passed] && (declared.key?(:transform) || %i[transform autonomous].include?(mode))
+              return [attention, { success: attention[:passed], result: payload }]
+            end
+
+            transformed = run_transform(synapse: synapse, payload: payload, transformer_client: transformer_client,
+                                        input: input, rule: declared.fetch(:transform, synapse.transform))
+            [attention, transformed]
+          end
+
+          def reactive?(mode:, initial:, current:, threshold:)
+            promoted = current > initial && current >= threshold && Legion::Extensions::Synapse::Helpers::Confidence.can_self_modify?(confidence: current)
+            (mode == :autonomous || promoted) && Legion::Extensions::Synapse::Helpers::Proposals.reactive?
+          end
 
           def evaluated_result(synapse_id:, signal_id:, mode:, passed:, transform:, elapsed:, start_time:)
             duration = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - start_time
@@ -98,11 +116,11 @@ module Legion
             }
           end
 
-          def unavailable_result(mode:, payload:, passed:, error:, start_time:)
+          def unavailable_result(mode:, payload:, passed:, error:, start_time:, passthrough:)
             elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - start_time
             log.warn("evaluate unavailable mode=#{mode} reason=#{error} passed=#{passed} duration_ms=#{elapsed}")
             {
-              success: mode == :observe, mode: mode, passed: passed, transformed: false,
+              success: passthrough, mode: mode, passed: passed, transformed: false,
               result: payload, error: error, latency_ms: elapsed
             }
           end
@@ -114,20 +132,20 @@ module Legion
             Legion::Extensions::Synapse::Helpers::Confidence.adjust_persisted(synapse: synapse, event: event)
           end
 
-          def check_attention(synapse, payload, mode, conditioner_client)
-            return { passed: true, observed_passed: true } if synapse.attention.nil? || synapse.attention.empty?
-            return { passed: mode == :observe, unavailable: true, error: 'conditioner unavailable' } unless conditioner_client
+          def check_attention(rule:, payload:, observe:, conditioner_client:)
+            return { passed: true, observed_passed: true } if rule.nil? || rule.empty?
+            return { passed: observe, unavailable: true, error: 'conditioner unavailable' } unless conditioner_client
 
-            result = conditioner_client.evaluate(conditions: Legion::JSON.load(synapse.attention), values: payload)
+            result = conditioner_client.evaluate(conditions: Legion::JSON.load(rule), values: payload)
             # Preserve the measured verdict even when observe mode permits pass-through.
-            { passed: mode == :observe || result[:valid], observed_passed: result[:valid] }
+            { passed: observe || result[:valid], observed_passed: result[:valid] }
           end
 
-          def run_transform(synapse, payload, transformer_client, input:)
-            return { success: true, result: payload } if synapse.transform.nil? || synapse.transform.empty?
+          def run_transform(synapse:, payload:, transformer_client:, input:, rule:)
+            return { success: true, result: payload } if rule.nil? || rule.empty?
             return { success: false, result: payload, unavailable: true, error: 'transformer unavailable' } unless transformer_client
 
-            transform_def = Legion::JSON.load(synapse.transform)
+            transform_def = Legion::JSON.load(rule)
             template = transform_def[:template] || transform_def[:transformation]
             engine = transform_def[:engine]&.to_sym
             if engine == :llm

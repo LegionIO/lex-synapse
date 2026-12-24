@@ -58,7 +58,9 @@ Layer 3 (Mind)   — GAIA cognitive coordination + Apollo shared knowledge
 
 ### Confidence Scoring
 
-Each synapse has a confidence score between 0 and 1. The default permission thresholds are shown below.
+Each synapse has a confidence score between 0 and 1. These thresholds govern
+Synapse's own rules. Conditions and transformations declared on an enrolled
+Tasker relationship apply at every confidence level.
 
 | Range | Mode | Permitted Actions |
 |-------|------|-------------------|
@@ -230,6 +232,18 @@ the ordinary conditioner/transformer pipeline. Suppressed or unavailable evaluat
 do not dispatch a child; accepted evaluations pass their result directly to the target
 without applying the relationship's rules a second time. Task payloads must be hashes.
 Delayed children retain the evaluated payload and its signal correlation.
+
+From Synapse 0.4.53, a registered relationship keeps its declared conditions
+and transformation even when failures lower confidence into FILTER or OBSERVE.
+For example, if the relationship maps the source result to
+`{ synapse_id: 3 }`, the destination continues to receive that argument.
+An unavailable required operation prevents dispatch. A changed destination or
+inactive relationship cannot reuse an earlier decision.
+
+Edit a declared rule on its relationship. A conflicting Synapse proposal stays
+available for review and cannot replace that rule. Where the relationship
+leaves a field open, Synapse can still apply a learned rule within its
+confidence limits. Standalone evaluations keep their existing behavior.
 
 Run Synapse migration 013 before using Tasker evaluation keys. The host runs
 this extension migration while building Synapse against a connected Data store.

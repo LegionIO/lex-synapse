@@ -3,6 +3,7 @@
 require 'legion/logging/helper'
 
 require 'legion/extensions/synapse/data'
+require 'legion/extensions/synapse/helpers/relationship_wrapper'
 require 'legion/extensions/synapse/helpers/technical_canary'
 
 module Legion
@@ -39,6 +40,11 @@ module Legion
             log.debug { "mutate synapse_id=#{synapse_id} type=#{mutation_type} trigger=#{trigger}" }
             result = synapse.db.transaction do
               synapse.lock!
+              if Legion::Extensions::Synapse::Helpers::RelationshipWrapper.rule_change_blocked?(synapse: synapse, type: mutation_type)
+                log.warn("mutate rejected synapse_id=#{synapse_id} type=#{mutation_type} reason=relationship_rule")
+                next { success: false, reason: :relationship_rule, error: 'the registered relationship owns this rule' }
+              end
+
               before_state = snapshot(synapse)
               new_version = [synapse.version, Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).max(:version) || 1].max + 1
               apply_changes(synapse, mutation_type, changes)
@@ -57,6 +63,8 @@ module Legion
 
               { success: true, version: new_version, synapse_id: synapse.id }
             end
+            return result unless result[:success]
+
             elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
             log.info("mutate synapse_id=#{synapse_id} type=#{mutation_type} version=#{result[:version]} duration_ms=#{elapsed}")
             result

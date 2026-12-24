@@ -283,6 +283,13 @@ module Legion
                 synapse_id: proposal.synapse_id, mutation_type: mutation[:mutation_type],
                 changes: mutation[:changes], trigger: 'gaia'
               )
+              # An operator can install a relationship rule after an
+              # automatic proposal was approved. Preserve it for inspection.
+              if result[:reason] == :relationship_rule
+                status = proposal.status == 'auto_accepted' ? 'pending' : proposal.status
+                Legion::Data::Model::Synapse::SynapseProposal.where(id: proposal.id).update(status: status, challenge_state: 'review_only')
+                next result.merge(proposal_id: proposal.id, status: status)
+              end
               raise Sequel::Error, result[:error] unless result[:success]
 
               Legion::Data::Model::Synapse::SynapseProposal.where(id: proposal.id).update(reviewed_at: Time.now)

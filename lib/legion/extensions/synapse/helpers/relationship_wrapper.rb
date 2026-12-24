@@ -57,6 +57,29 @@ module Legion
               review_route?(synapse: synapse) || Legion::Extensions::Synapse::Helpers::TechnicalCanary.route?(synapse: synapse)
             end
 
+            # Tasker hands an enrolled relationship to Synapse once. Its
+            # declared conditions and mapping still apply at every score.
+            # Standalone callers can use Synapse without a Tasker catalog.
+            def declared_rules(synapse:, **)
+              return {} unless synapse.relationship_id && Array(Legion::Data::Models.loaded_models).include?('relationship')
+
+              row = Legion::Data::Model::Relationship.first(id: synapse.relationship_id, active: true,
+                                                            trigger_id: synapse.source_function_id, action_id: synapse.target_function_id)
+              return unless row
+
+              { attention: stored_conditions(conditions: row[:conditions]), transform: stored_transform(row: row) }.compact
+            end
+
+            def rule_change_blocked?(synapse:, type:, **)
+              field = case type
+                      when 'attention_adjusted', 'attention_mutation' then :attention
+                      when 'transform_adjusted', 'transform_mutation', 'llm_transform' then :transform
+                      else return false
+                      end
+              rules = declared_rules(synapse: synapse)
+              rules.nil? || rules.key?(field)
+            end
+
             # Tasker uses the same activation boundary before dispatching a
             # delayed review. Older relationships had no options at all.
             def review_cutoff(options:, **)

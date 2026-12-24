@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.53] - 2026-12-24
+### Fixed
+- Enforce registered Tasker conditions and transformations at every confidence level. A low score no longer drops required arguments or bypasses an explicit condition.
+- Keep a declared rule authoritative when a learned rule conflicts. Retain conflicting proposals for review without applying a mutation or recording a new route version.
+
 ## [0.4.52] - 2026-12-24
 ### Fixed
 - Preserve the prediction and the verified delivery that graded it in `Client#workflow_reviews`. A correct forecast of failure still identifies a failed task after a later recovery.

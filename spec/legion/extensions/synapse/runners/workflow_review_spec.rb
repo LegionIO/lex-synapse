@@ -141,6 +141,120 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
     Legion::Extensions::Synapse::Client.new.workflow_reviews(tenant_id: tenant_id, since: Time.now - 3600, limit: 10)
   end
 
+  context 'when a registered Tasker relationship declares rules' do
+    let(:integration) { Legion::Extensions::Synapse::Integration }
+    let(:edge) { Legion::Data::Model::Relationship[workflow.relationship_id] }
+    let(:mapping) { Legion::JSON.dump({ synapse_id: 3 }) }
+    let(:conditions) { Legion::JSON.dump({ all: [{ fact: 'results.included', operator: 'equal', value: true }] }) }
+
+    before do
+      edge.update(conditions: conditions, transformation: mapping, engine: 'static')
+      workflow.update(attention: conditions, transform: Legion::JSON.dump({ engine: 'static', template: mapping }))
+    end
+
+    def evaluate_task(index:, included: true)
+      integration.evaluate_relationship(relationship_id: edge.id, payload: { included: included, nested: { synapse_id: 7 } },
+                                        original_args: { scheduled: true }, evaluation_key: "task:#{index}:relationship:#{edge.id}:child:0")
+    end
+
+    it 'executes the declared mapping exactly once as three failures lower confidence into filter mode' do
+      transformer = Legion::Extensions::Transformer::Client.new
+      allow(Legion::Extensions::Transformer::Client).to receive(:new).and_return(transformer)
+      expect(transformer).to receive(:transform).with(hash_including(engine: :static, transformation: mapping)).exactly(4).times.and_call_original
+      3.times do |index|
+        task = evaluate_task(index: index + 1)
+        expect(task).to include(allowed: true, transformed: true, result: { synapse_id: 3 })
+        target = { task_id: index + 2, runner_class: destination, function: 'submit' }
+        integration.attach_task(signal_id: task.fetch(:signal_id), **target)
+        expect(integration.record_outcome(**target, outcome: :failed)).to eq(recorded: 1)
+        expect(integration.record_outcome(**target, outcome: :failed)).to eq(recorded: 0)
+      end
+      expect(workflow.refresh.confidence).to eq(0.55)
+      task = evaluate_task(index: 4)
+      expect(task).to include(mode: :filter, transformed: true, allowed: true, result: { synapse_id: 3 })
+      expect(evaluate_task(index: 4)).to eq(task)
+      expect(workflow.refresh.confidence).to eq(0.55)
+      expect(signals.count).to eq(4)
+    end
+
+    it 'keeps declared conditions and transformations active in observe mode without enabling learned changes' do
+      workflow.update(confidence: 0.1, attention: nil, transform: Legion::JSON.dump({ engine: 'jsonpath', template: '$.results.nested' }))
+      expect(evaluate_task(index: 1, included: false)).to include(mode: :observe, allowed: false, transformed: false)
+      expect(evaluate_task(index: 2)).to include(mode: :observe, allowed: true, transformed: true, result: { synapse_id: 3 })
+      expect(workflow.refresh.confidence).to eq(0.1)
+      expect(proposals.count).to eq(0)
+      expect(signals.order(:id).select_map(:passed_attention)).to eq([false, true])
+    end
+
+    it 'keeps a low confidence learned rule dormant when the relationship has no rule of its own' do
+      edge.update(conditions: nil, transformation: nil, engine: nil)
+      workflow.update(confidence: 0.1, transform: Legion::JSON.dump({ engine: 'jsonpath', template: '$.results.nested' }))
+      expect(evaluate_task(index: 1, included: false)).to include(mode: :observe, allowed: true, transformed: false)
+      workflow.update(confidence: 0.55)
+      expect(evaluate_task(index: 2)).to include(mode: :filter, allowed: true, transformed: false)
+      workflow.update(confidence: 0.6)
+      expect(evaluate_task(index: 3)).to include(mode: :transform, allowed: true, transformed: true, result: { synapse_id: 7 })
+    end
+
+    it 'takes the registered mapping over an earlier learned change and replays a saved decision without recomputing it' do
+      workflow.update(transform: Legion::JSON.dump({ template: '$.results.nested', engine: 'jsonpath' }))
+      first = evaluate_task(index: 1)
+      expect(first).to include(result: { synapse_id: 3 })
+      edge.update(transformation: '$.results.nested', engine: 'jsonpath')
+      expect(evaluate_task(index: 1)).to eq(first)
+      expect(evaluate_task(index: 2)).to include(result: { synapse_id: 7 })
+      expect(signals.count).to eq(2)
+    end
+
+    it 'holds the child if the declared transformer cannot run, including in observe mode' do
+      workflow.update(confidence: 0.1)
+      allow(Legion::Extensions::Transformer::Client).to receive(:new).and_return(nil)
+      expect(evaluate_task(index: 1)).to include(mode: :observe, allowed: false, transformed: false, error: 'transformer unavailable')
+      expect(signals.count).to eq(0)
+      expect(workflow.refresh.confidence).to eq(0.1)
+    end
+
+    it 'never forwards a stored mapping to a different destination or an inactive relationship' do
+      first = evaluate_task(index: 1)
+      expect(first).to include(allowed: true, result: { synapse_id: 3 })
+      edge.update(action_id: workflow.source_function_id)
+      expect(evaluate_task(index: 1)).to include(allowed: false, reason: :stale_relationship)
+      edge.update(action_id: workflow.target_function_id, active: false)
+      expect(evaluate_task(index: 2)).to include(allowed: false, reason: :stale_relationship)
+      edge.update(active: true)
+      expect(evaluate_task(index: 1)).to eq(first)
+      expect(signals.count).to eq(1)
+    end
+
+    it 'keeps a proposed replacement diagnostic and allows a learned rule for an undeclared field' do
+      candidate = { template: '$.results.nested', engine: 'jsonpath' }
+      transformer = double('transformer', transform: { success: true, result: candidate })
+      result = client.propose_reactive(synapse: workflow, signal_id: nil, payload: {}, attention_result: { passed: true },
+                                       transform_result: { success: false, error: 'validation failed' }, transformer_client: transformer)
+      expect(result[:proposals]).to contain_exactly(have_attributes(proposal_type: 'transform_mutation', challenge_state: 'review_only'))
+      expect(client.pending_challenges).to be_empty
+
+      edge.update(conditions: nil)
+      expect(client.mutate(synapse_id: workflow.id, mutation_type: 'attention_adjusted',
+                           changes: { attention: conditions }, trigger: 'gaia')).to include(success: true, version: 2)
+      expect(evaluate_task(index: 1, included: false)).to include(allowed: false, transformed: false)
+    end
+
+    it 'cannot apply an old automatic proposal to override a declared mapping or change its version' do
+      change = Legion::JSON.dump({ template: '$.results.nested', engine: 'jsonpath' })
+      proposal = proposals.create(synapse_id: workflow.id, proposal_type: 'transform_mutation', trigger: 'reactive',
+                                  output: change, status: 'auto_accepted', challenge_state: 'challenged')
+      expect(client.apply_proposal(proposal_id: proposal.id)).to include(success: false, reason: :relationship_rule)
+      expect(proposal.refresh).to have_attributes(challenge_state: 'review_only', status: 'pending')
+      expect(client.run_challenge_cycle).to include(applied: 0)
+      expect(client.mutate(synapse_id: workflow.id, mutation_type: 'attention_adjusted',
+                           changes: { attention: '{}' }, trigger: 'gaia')).to include(success: false, reason: :relationship_rule)
+      expect(workflow.refresh.version).to eq(1)
+      expect(workflow.mutations).to be_empty
+      expect(evaluate_task(index: 1)).to include(result: { synapse_id: 3 })
+    end
+  end
+
   context 'when a review child reports a terminal outcome' do
     let(:bridge) { Legion::Extensions::Synapse::Integration }
     let(:target) { { task_id: review[:task].id, runner_class: described_class.name, function: 'review_workflow' } }
