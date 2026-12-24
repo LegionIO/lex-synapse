@@ -736,8 +736,17 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
       expect(client.run_challenge_cycle[:resolved]).to eq(1)
       expect(verdicts.first.outcome).to eq('correct')
       expect(signals.first(task_id: held.id).downstream_outcome).to eq('unverified')
+      recovery = score(number: 4, success: true)
+      follow_up = delivery(route: review_route, status: 'task.queued')
+      commit_review(job: follow_up, result: assess(job: follow_up))
+      expect(history[:recoveries]).to contain_exactly(include(challenge_outcome: 'correct', predicted_outcome: 'failed',
+                                                              observed_outcome: 'failed', recovery_id: recovery.id))
+      allow(origin).to receive(:read) do |parent_id:, **|
+        { origin_status: parent_id == held.parent_id ? 'unverified' : 'screened' }
+      end
+      expect(history[:recoveries].first).not_to have_key(:observed_outcome)
       expect(client.run_challenge_cycle[:resolved]).to eq(0)
-      expect(route.refresh.confidence).to eq(previous)
+      expect(route.refresh.confidence).to be_within(0.000001).of(previous + 0.02)
     end
 
     it 'revalidates the origin of a legacy workflow report and every target without manufacturing a grade' do
@@ -787,7 +796,8 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
       commit_review(job: third, result: assess(job: third))
       expect(history[:checks]).to contain_exactly(include(repository: 'Example/widgets', failures: 2))
       expect(history[:checks].first).not_to have_key(:challenge_outcome)
-      expect(history[:recoveries]).to contain_exactly(include(repository: 'Example/other', recovery_id: recovery.id, challenge_outcome: 'incorrect'))
+      expect(history[:recoveries]).to contain_exactly(include(repository: 'Example/other', recovery_id: recovery.id, challenge_outcome: 'incorrect',
+                                                              predicted_outcome: 'failed', observed_outcome: 'success'))
       score(number: 3, success: false)
       expect(client.run_challenge_cycle[:resolved]).to eq(1)
       expect(verdicts.order(:id).select_map(:outcome)).to eq(%w[correct incorrect])
@@ -1010,8 +1020,8 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
     expect(proposal.values).to include(synapse_id: workflow.id, signal_id: episodes.first[:signal].id, trigger: 'proactive',
                                        proposal_type: 'workflow_review', challenge_state: 'review_only')
     expect(verdicts.first.values).to include(proposal_id: proposal.id, challenger_type: 'workflow', outcome: nil)
-    expect(history[:checks].first).to include(proposal_id: proposal.id, challenge_id: verdicts.first.id)
-    expect(history[:checks].first).not_to have_key(:challenge_outcome)
+    expect(history[:checks].first).to include(proposal_id: proposal.id, challenge_id: verdicts.first.id, predicted_outcome: 'failed')
+    expect(history[:checks].first.keys).not_to include(:challenge_outcome, :observed_outcome)
     expect(client.pending_challenges).to be_empty
     expect(client.review_proposal(proposal_id: proposal.id, status: 'applied')).to include(success: false)
     expect(client.review_proposal(proposal_id: proposal.id, status: 'approved')).to include(success: true)
@@ -1058,7 +1068,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
     receipt = review[:parent].results
     review[:parent].update(results: Legion::JSON.dump({ success: true, status: 'drafted' }))
     current = client.workflow_reviews(tenant_id: tenant, include_reviews: true)
-    expect(current[:recoveries]).to eq([verified.except(:proposal_id, :challenge_id, :challenge_outcome)])
+    expect(current[:recoveries]).to eq([verified.except(:proposal_id, :challenge_id, :challenge_outcome, :predicted_outcome, :observed_outcome)])
     expect(current[:reviews].map { |row| row[:task_id] }).to eq([later[:task].id])
     expect(verdicts.naked.all).to eq([vote])
 
@@ -1139,7 +1149,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
     end
   end
 
-  { 'task.completed' => 'incorrect', 'task.failed' => 'correct' }.each do |status, grade|
+  { 'task.completed' => 'incorrect', 'task.failed' => 'correct', 'task.exception' => 'correct' }.each do |status, grade|
     it "grades the prediction once from a later independent #{status} task on that route" do
       2.times { failure }
       commit_review(job: review, result: assess)
@@ -1150,22 +1160,177 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
       client.run_challenge_cycle
       expect(verdict.refresh.outcome).to be_nil
 
-      delivery(route: workflow, status: status)
+      answer = delivery(route: workflow, status: status)
+      observed = answer[:signal].downstream_outcome
       client.run_challenge_cycle
       expect(verdict.refresh.outcome).to eq(grade)
       expect(verdict.resolved_at).not_to be_nil
       original = verdict.values.dup
-      delivery(route: workflow, status: 'task.completed')
+      later = delivery(route: workflow, status: 'task.completed')
       follow_up = delivery(route: review_route, status: 'task.queued')
       commit_review(job: follow_up, result: assess(job: follow_up))
       client.run_challenge_cycle
-      expect(history[:recoveries]).to contain_exactly(include(challenge_id: verdict.id, challenge_outcome: grade))
+      recovery = status == 'task.completed' ? answer : later
+      expected = { challenge_id: verdict.id, challenge_outcome: grade, predicted_outcome: 'failed', observed_outcome: observed,
+                   recovery_id: recovery[:task].id }
+      expect(history[:recoveries]).to contain_exactly(include(expected))
+      detail = client.workflow_reviews(tenant_id: tenant, include_reviews: true)[:recoveries].first
+      expect(detail).to include(**expected, challenge_verdict: 'support')
+      expect(detail.keys).not_to include(:observation, :tenant_id, :parent_id, :signal_id, :task_id, :reasoning, :score)
       failure
       client.run_challenge_cycle
       expect(verdict.refresh.values).to eq(original)
       expect(proposals.count).to eq(1)
       expect(verdicts.count).to eq(1)
     end
+  end
+
+  it 'does not count a late signal on an already known task or a new child of a known parent' do
+    2.times { failure }
+    commit_review(job: review, result: assess)
+    known = tasks.create(function_id: workflow.source_function_id, status: 'task.completed', tenant_id: tenant)
+    child = tasks.create(parent_id: known.id, master_id: known.id, function_id: workflow.target_function_id,
+                         relationship_id: workflow.relationship_id, status: 'task.failed', tenant_id: tenant)
+    expect(client.run_challenge_cycle[:challenged]).to eq(1)
+    [child, tasks.create(child.values.except(:id))].each_with_index do |task, index|
+      signals.create(synapse_id: workflow.id, task_id: task.id, target_runner_class: destination, target_function: 'submit',
+                     passed_attention: true, transform_success: true, downstream_outcome: 'failed',
+                     evaluation_key: "task:#{known.id}:relationship:#{workflow.relationship_id}:child:#{index}")
+      expect(client.run_challenge_cycle[:resolved]).to eq(0)
+    end
+    delivery(route: workflow, status: 'task.completed')
+    expect(client.run_challenge_cycle[:resolved]).to eq(1)
+    expect(verdicts.first.outcome).to eq('incorrect')
+  end
+
+  it 'does not infer a result from a recovery that has yet to grade a forecast' do
+    2.times { failure }
+    commit_review(job: review, result: assess)
+    client.run_challenge_cycle
+    delivery(route: workflow, status: 'task.completed')
+    later = delivery(route: review_route, status: 'task.queued')
+    commit_review(job: later, result: assess(job: later))
+    entry = history[:recoveries].first
+    expect(entry).to include(challenge_id: verdicts.first.id, predicted_outcome: 'failed')
+    expect(entry.keys).not_to include(:observed_outcome, :challenge_outcome)
+    expect(verdicts.first.outcome).to be_nil
+  end
+
+  it 'keeps a recorded grade but never substitutes another matching failure when the graded delivery is withdrawn' do
+    2.times { failure }
+    commit_review(job: review, result: assess)
+    client.run_challenge_cycle
+    answer = failure
+    expect(client.run_challenge_cycle[:resolved]).to eq(1)
+    answer[:task].update(cancelled_at: Time.now)
+    failure
+    later = delivery(route: review_route, status: 'task.queued')
+    commit_review(job: later, result: assess(job: later))
+    entry = history[:checks].first
+    expect(entry).to include(predicted_outcome: 'failed', challenge_outcome: 'correct')
+    expect(entry).not_to have_key(:observed_outcome)
+    expect(client.run_challenge_cycle).to include(challenged: 0, resolved: 0)
+  end
+
+  it 'requires the exact recorded task and a verified delivery for a historical forecast without a structured observation' do
+    2.times { failure }
+    commit_review(job: review, result: assess)
+    client.run_challenge_cycle
+    proposal = proposals.first
+    original = proposal.output
+    legacy = Legion::JSON.load(proposal.inputs).except(:after_task_id)
+    proposal.update(inputs: Legion::JSON.dump(legacy))
+    answer = failure
+    expect(client.run_challenge_cycle[:resolved]).to eq(1)
+    proposal.refresh.update(output: original)
+    later = delivery(route: review_route, status: 'task.queued')
+    commit_review(job: later, result: assess(job: later))
+    vote = verdicts.first
+    vote.update(reasoning: "Predicted failure. Task #{answer[:task].id} reported failed.")
+    expect(history[:checks]).to contain_exactly(include(challenge_outcome: 'correct', predicted_outcome: 'failed', observed_outcome: 'failed'))
+    vote.update(reasoning: 'Predicted failure. Task 999 reported failed.')
+    expect(history[:checks].first).not_to have_key(:observed_outcome)
+    expect(verdicts.first.reasoning).to eq(vote.reasoning)
+  end
+
+  it 'does not grade a missing or changed question, an unrelated vote, or an ambiguous workflow challenge' do
+    2.times { failure }
+    commit_review(job: review, result: assess)
+    client.run_challenge_cycle
+    proposal = proposals.first
+    vote = verdicts.first
+    original = proposal.output
+    inputs = proposal.inputs
+    [nil, '{', '[]', '{}'].each do |wrong|
+      proposal.update(inputs: wrong)
+      expect(client.run_challenge_cycle).to include(challenged: 0, resolved: 0)
+      expect(history[:checks].first.keys).not_to include(:challenge_id, :observed_outcome)
+    end
+    proposal.update(inputs: inputs)
+    delivery(route: workflow, status: 'task.completed')
+    [nil, '{', '[]', '{}', Legion::JSON.dump({ action: 'verify_next_delivery', prediction: 'success' })].each do |wrong|
+      proposal.update(output: wrong)
+      expect(client.run_challenge_cycle[:resolved]).to eq(0)
+    end
+    proposal.update(output: original)
+    vote.update(verdict: 'abstain')
+    expect(client.run_challenge_cycle[:resolved]).to eq(0)
+    vote.update(verdict: 'support')
+    verdicts.create(vote.values.except(:id))
+    expect(client.run_challenge_cycle[:resolved]).to eq(0)
+    expect(verdicts.select_map(:outcome)).to eq([nil, nil])
+    expect(proposal.refresh.status).to eq('pending')
+  end
+
+  it 'rolls back both the receipt and grade if delivery is withdrawn while the challenge is being claimed' do
+    2.times { failure }
+    commit_review(job: review, result: assess)
+    client.run_challenge_cycle
+    answer = failure
+    proposal = proposals.first
+    original = proposal.values.dup
+    inspector = Legion::Extensions::Synapse::Helpers::WorkflowReview.new
+    allow(inspector).to receive(:valid_key?).and_wrap_original do |method, row:|
+      answer[:task].update(cancelled_at: Time.now) if row[:task_id] == answer[:task].id
+      method.call(row: row)
+    end
+    forecast = Legion::Extensions::Synapse::Helpers::WorkflowForecast.new(review: inspector, proposal: proposal)
+    expect(forecast.resolve).to be_falsey
+    expect(proposal.refresh.values).to eq(original)
+    expect(verdicts.first.outcome).to be_nil
+    delivery(route: workflow, status: 'task.completed')
+    expect(client.run_challenge_cycle[:resolved]).to eq(1)
+    expect(verdicts.first.outcome).to eq('incorrect')
+  end
+
+  it 'requires the stored observation, vote and exact signal to agree before publishing an outcome' do
+    2.times { failure }
+    commit_review(job: review, result: assess)
+    client.run_challenge_cycle
+    answer = failure
+    client.run_challenge_cycle
+    extra = failure
+    later = delivery(route: review_route, status: 'task.queued')
+    commit_review(job: later, result: assess(job: later))
+    proposal = proposals.first
+    vote = verdicts.first
+    output = Legion::JSON.load(proposal.output)
+    receipt = output.fetch(:observation)
+    expect(receipt).to include(signal_id: answer[:signal].id, task_id: answer[:task].id, parent_id: answer[:parent].id,
+                               challenge_id: vote.id, outcome: 'failed')
+    replacement = receipt.merge(signal_id: extra[:signal].id, task_id: extra[:task].id, parent_id: extra[:parent].id)
+    [nil, [], {}, receipt.merge(signal_id: [answer[:signal].id]), receipt.merge(challenge_id: vote.id + 1),
+     receipt.merge(outcome: 'success'), replacement].each do |changed|
+      proposal.update(output: Legion::JSON.dump(output.merge(observation: changed)))
+      expect(history[:checks].first).not_to have_key(:observed_outcome)
+    end
+    proposal.update(output: Legion::JSON.dump(output))
+    vote.update(outcome: 'incorrect')
+    expect(history[:checks].first).not_to have_key(:observed_outcome)
+    vote.update(outcome: 'correct')
+    expect(history[:checks].first).to include(observed_outcome: 'failed')
+    proposal.update(output: nil)
+    expect(history[:checks].first.keys).not_to include(:predicted_outcome, :observed_outcome)
   end
 
   it 'reads only completed reviews after a fresh client and closes the episode on an independent success' do

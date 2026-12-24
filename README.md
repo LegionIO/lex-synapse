@@ -409,8 +409,27 @@ The normal Challenge timer records one `workflow_review` prediction per
 uninterrupted failure streak. It uses the next independent completed delivery
 on the same route version to grade that prediction. A success disproves it.
 A failure confirms it. A skipped, cancelled or repeated task has no effect.
-Once graded, the reader returns `challenge_outcome` as `correct` or `incorrect`
-alongside the proposal and challenge IDs. A later recovery keeps the original grade.
+New forecasts require both the parent and child to arrive after the prediction.
+
+On Synapse 0.4.52 or later, findings in `checks` and `recoveries` can include
+these fields alongside the proposal and challenge IDs.
+
+| Field | Meaning |
+| --- | --- |
+| `predicted_outcome` | The recorded forecast. The failure streak rule predicts `failed`. |
+| `observed_outcome` | The verified `failed` or `success` result of the delivery that graded this forecast. |
+| `challenge_outcome` | Whether the forecast was `correct` or `incorrect`. |
+| `recovery_id` | The first successful task after the streak. This can be later than the graded task. |
+
+For example, a correctly predicted failure followed by recovery still reports
+`predicted_outcome: 'failed'`, `observed_outcome: 'failed'` and
+`challenge_outcome: 'correct'`. A pending challenge has no observation or grade.
+An older vote must identify the exact independently verified task. A historical
+grade can remain when evidence for the observation is missing or withdrawn.
+Treat an absent observation as unknown. Reading these fields never awards credit.
+Ordinary task completion describes delivery. Candidate quality and human benefit
+each require their own evidence.
+
 These proposals stay `review_only`, even after operator approval. The usual
 proactive and challenge settings bound creation and grading. All numeric
 `workflow_review` settings require positive integers.

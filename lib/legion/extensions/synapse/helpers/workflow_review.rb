@@ -5,7 +5,7 @@ require 'legion/data/model'
 require 'legion/json/helper'
 require 'legion/logging/helper'
 require 'legion/settings/helper'
-require 'legion/extensions/synapse/helpers/challenge'
+require 'legion/extensions/synapse/helpers/workflow_forecast'
 require 'legion/extensions/synapse/helpers/relationship_wrapper'
 
 module Legion
@@ -210,6 +210,8 @@ module Legion
             return false unless inputs.is_a?(Hash) && inputs.key?(:tenant_id) && valid_tenant?(tenant_id: inputs[:tenant_id])
             return false unless inputs.values_at(:review_task_id, :through_signal_id).all? { |id| id.is_a?(Integer) && id.positive? }
 
+            return false if inputs.key?(:after_task_id) && !(inputs[:after_task_id].is_a?(Integer) && inputs[:after_task_id] >= inputs[:review_task_id])
+
             tasks = Sequel[:tasks]
             reports = completed_reviews.where(tasks[:id] => inputs[:review_task_id], tasks[:tenant_id] => inputs[:tenant_id]).limit(2).all
             return false unless reports.one? && reports.first[:signal_id] <= inputs[:through_signal_id]
@@ -218,7 +220,7 @@ module Legion
             original[:checks].any? do |finding|
               next false if finding[:repository] && finding[:origin_status] != 'screened'
 
-              finding.except(:origin_status) == inputs.except(:tenant_id, :through_signal_id, :origin_status)
+              finding.except(:origin_status) == inputs.except(:tenant_id, :through_signal_id, :after_task_id, :origin_status)
             end
           end
 
@@ -235,8 +237,11 @@ module Legion
                                                                       .select_all(:synapse_proposals).reverse_order(proposals[:id])
             previous = repository_scope(rows: candidates, repository: entry[:repository], tenant_id: tenant_id).first
             return unless previous
+            # The stored episode already owns its question even if the
+            # question's inputs can no longer substantiate a public grade.
+            return previous if !verify && previous.signal_id == entry[:episode_signal_id]
 
-            inputs = json_load(previous.inputs)
+            inputs = json_load(previous.inputs) if previous.inputs.is_a?(String)
             return unless inputs.is_a?(Hash) && inputs[:version] == entry[:version]
 
             if verify
@@ -249,6 +254,9 @@ module Legion
                         .where(signals[:synapse_id] => entry[:synapse_id], Sequel[:tasks][:status] => 'task.completed')
                         .where(signals[:id] > previous.signal_id).where(signals[:id] < entry[:episode_signal_id])
             previous unless successes.limit(@policy[:history_limit]).all.any? { |row| valid_key?(row: row) }
+          rescue Legion::JSON::ParseError => e
+            handle_exception(e, level: :warn, operation: :read_workflow_prediction, proposal_id: previous.id)
+            nil
           end
 
           private
@@ -417,13 +425,8 @@ module Legion
             proposal = prior_review(entry: entry, tenant_id: tenant_id, verify: true)
             return entry unless proposal
 
-            vote = Legion::Data::Model::Synapse::SynapseChallenge.first(proposal_id: proposal.id, challenger_type: 'workflow')
-            grade = vote.outcome if vote&.resolved_at && Legion::Extensions::Synapse::Helpers::Challenge::VALID_OUTCOMES.include?(vote.outcome)
-            verdict = vote.verdict if include_reviews && vote && Legion::Extensions::Synapse::Helpers::Challenge::VALID_VERDICTS.include?(vote.verdict)
-            entry.merge(proposal_id: proposal.id, challenge_id: vote&.id, challenge_outcome: grade, challenge_verdict: verdict).compact
-          rescue Legion::JSON::ParseError => e
-            handle_exception(e, level: :warn, operation: :read_workflow_prediction)
-            entry
+            forecast = Legion::Extensions::Synapse::Helpers::WorkflowForecast.new(review: self, proposal: proposal)
+            entry.merge(forecast.projection(include_reviews: include_reviews))
           end
         end
       end

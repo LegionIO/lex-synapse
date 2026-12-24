@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.52] - 2026-12-24
+### Fixed
+- Preserve the prediction and the verified delivery that graded it in `Client#workflow_reviews`. A correct forecast of failure still identifies a failed task after a later recovery.
+- Exclude tasks and parents that already exist when a new forecast is made. Keep missing, conflicting or withdrawn observations out of the result. Reading older votes leaves stored grades and confidence unchanged.
+
 ## [0.4.51] - 2026-12-24
 ### Fixed
 - Preserve the observation time of a PostgreSQL signal across workers in different time zones. Use the same instant for review history, reporting and activity windows.
