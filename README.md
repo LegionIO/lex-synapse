@@ -546,11 +546,19 @@ end
 
 Each `observed_issue` asks whether a subsequent merge explicitly linked to
 the recorded issue revision will close it and pass its required checks.
-Without a preceding issue, `next_measurement` uses the last complete change's
-reference eligibility as its provisional prediction for the next unseen
-independent measurement. The timer records the question before admitting a
-grade. A task that already existed when it did so cannot answer the question.
+When no issue question applies, `next_measurement` uses the last complete
+change's reference eligibility as its prediction for the next unseen
+independent measurement. The timer records the question before admitting
+a grade. A task that already existed then cannot answer the question.
 Each comparison stays on one tenant, repository and version of the route.
+
+Starting in 0.4.55, Synapse reserves a merge for an issue only after
+recording a question about that issue. If a merge links several issues,
+the most recent issue revision with a question takes priority. An issue
+observed between challenge cycles cannot divert a merge on its own.
+A reservation survives temporary loss of origin evidence, but grading
+waits for that evidence to return. Each merge can answer only one
+question. Replaying history preserves the delivery that earned each grade.
 
 The first screened measurement can settle an open question. Intervening
 unverified deliveries never grade it. For a historical comparison,

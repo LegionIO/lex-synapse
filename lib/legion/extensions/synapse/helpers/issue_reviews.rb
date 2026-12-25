@@ -113,13 +113,13 @@ module Legion
               Legion::Extensions::Synapse::Helpers::TechnicalCanary.issue_observation(row: row)
             end
             @observations = entries.to_h { |row| [row[:signal_id], row] }
-            @groups = entries.group_by { |row| scope(row: row) }.transform_values do |group|
-              Legion::Extensions::Synapse::Helpers::IssueEvidence.new(observations: group)
-            end
             @proposals = Legion::Data::Model::Synapse::SynapseProposal.where(
               proposal_type: 'issue_reference', signal_id: @observations.keys
             ).order(:id).limit(size).all
-            @claimed = @proposals.map(&:signal_id)
+            @claimed = @proposals.to_set(&:signal_id)
+            @groups = entries.group_by { |row| scope(row: row) }.transform_values do |group|
+              Legion::Extensions::Synapse::Helpers::IssueEvidence.new(observations: group, issued: @claimed)
+            end
             @votes = Legion::Data::Model::Synapse::SynapseChallenge.where(
               proposal_id: @proposals.map(&:id), challenger_type: 'issue_reference'
             ).all.group_by(&:proposal_id)
@@ -285,14 +285,16 @@ module Legion
             return unless proposal.output.is_a?(String)
 
             saved = json_load(proposal.output)
-            return unless saved.is_a?(Hash)
-            return group.next_result(source: source, inputs: inputs) unless saved.key?(:skipped_through_signal_id)
+            return unless saved.is_a?(Hash) && saved[:signal_id].is_a?(Integer)
 
-            skipped = saved[:skipped_through_signal_id]
-            return unless skipped.is_a?(Integer) && skipped > inputs[:through_signal_id]
+            if saved.key?(:skipped_through_signal_id)
+              skipped = saved[:skipped_through_signal_id]
+              return unless skipped.is_a?(Integer) && skipped > inputs[:through_signal_id]
 
-            result = group.next_result(source: source, inputs: inputs.merge(through_signal_id: skipped))
-            result&.merge(skipped_through_signal_id: skipped)
+              inputs = inputs.merge(through_signal_id: skipped)
+            end
+            result = group.next_result(source: source, inputs: inputs, recorded_signal_id: saved[:signal_id])
+            skipped ? result&.merge(skipped_through_signal_id: skipped) : result
           end
 
           def matching?(source:, group:, proposal:, inputs:)

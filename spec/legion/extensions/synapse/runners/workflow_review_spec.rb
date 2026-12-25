@@ -344,9 +344,11 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
         return event.merge(state: 'OPEN', kind: 'open_issue', occurred_at: revision, created_at: opened_at, reopened_at: reopened) if open_issue
 
         closer = { repository: repository, number: number, sha: revision, at: closed_at }
-        entry = { number: issue, state: 'CLOSED', state_reason: 'COMPLETED', created_at: opened_at, closed_at: closed_at, closer: closer }
-        links = { truncated: false, observed_at: closed_at, issues: issue ? [entry] : [] }
-        event.merge(state: 'MERGED', kind: 'merged_pull_request', occurred_at: occurred_at, closes: [issue].compact, issue_links: links,
+        entries = Array(issue).map do |id|
+          { number: id, state: 'CLOSED', state_reason: 'COMPLETED', created_at: opened_at, closed_at: closed_at, closer: closer }
+        end
+        links = { truncated: false, observed_at: closed_at, issues: entries }
+        event.merge(state: 'MERGED', kind: 'merged_pull_request', occurred_at: occurred_at, closes: Array(issue), issue_links: links,
                     head_sha: 'a' * 40, checks: { passed: 2, failed: 0, pending: 0, skipped: 0 })
       end
 
@@ -629,6 +631,77 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
         expect(client.run_challenge_cycle).to include(challenged: 1, resolved: 1)
         decided = issue_rows.select { |row| row[:challenge_outcome] }
         expect(decided.map { |row| row[:task_id] }).to contain_exactly(linked.id, unlinked.id)
+      end
+
+      context 'when a later merge closes several issues' do
+        let(:merged_at) { (Time.now.utc + 60).iso8601 }
+        let(:closed_at) { (Time.iso8601(merged_at) + 1).iso8601 }
+
+        it 'grades the most recent issued question once despite a newer unscreened opening' do
+          record_reference(number: 1)
+          expect(client.run_challenge_cycle[:challenged]).to eq(1)
+          question = record_reference(number: 2, open_issue: true)
+          record_reference(number: 3, open_issue: true, origin: 'unverified')
+          expect(client.run_challenge_cycle[:challenged]).to eq(1)
+          allow(Time).to receive(:now).and_return(Time.iso8601(closed_at) + 1)
+          answer = record_reference(number: 4, issue: [1, 2, 3])
+          expect(client.run_challenge_cycle[:resolved]).to eq(1)
+          grade = issue_rows.select { |row| row[:challenge_outcome] }
+          expect(grade).to contain_exactly(include(issue_number: 2, source_task_id: question.id, task_id: answer.id,
+                                                   eligible_reference: true, challenge_outcome: 'correct', backfill: false))
+          expect(Legion::Extensions::Synapse::Client.new.run_challenge_cycle[:resolved]).to eq(0)
+          expect(issue_rows.select { |row| row[:challenge_outcome] }).to eq(grade)
+        end
+      end
+
+      it 'keeps an unissued opening from consuming the next measurement between challenge cycles' do
+        question = record_reference(number: 2)
+        expect(client.run_challenge_cycle[:challenged]).to eq(1)
+        record_reference(number: 1)
+        answer = record_reference(number: 3, issue: 1)
+        expect(client.run_challenge_cycle[:resolved]).to eq(1)
+        expect(issue_rows).to include(include(basis: 'next_measurement', source_task_id: question.id, task_id: answer.id,
+                                              eligible_reference: true, challenge_outcome: 'incorrect'))
+        expect(client.run_challenge_cycle[:resolved]).to eq(0)
+      end
+
+      it 'retains an issued reservation while its origin expires and after it returns' do
+        reader = double('local GitHub reader')
+        stub_const('Legion::Extensions::Github::Helpers::TechnicalOrigin', reader)
+        expired = []
+        allow(reader).to receive(:read) do |parent_id:, **|
+          { origin_status: expired.include?(parent_id) ? 'unverified' : 'screened' }
+        end
+        record_reference(number: 2)
+        client.run_challenge_cycle
+        opening = record_reference(number: 1)
+        client.run_challenge_cycle
+        expired << opening.parent_id
+        answer = record_reference(number: 3, issue: 1)
+        expect(client.run_challenge_cycle[:resolved]).to eq(0)
+        expired.clear
+        expect(client.run_challenge_cycle[:resolved]).to eq(1)
+        expired << opening.parent_id
+        expect(client.run_challenge_cycle[:resolved]).to eq(0)
+        expect(issue_rows.select { |row| row[:challenge_outcome] }).to contain_exactly(
+          include(source_task_id: opening.id, task_id: answer.id, eligible_reference: false, challenge_outcome: 'correct')
+        )
+      end
+
+      it 'retains an older grade when an unissued opening previously diverted an intervening merge' do
+        source = record_reference(number: 2)
+        client.run_challenge_cycle
+        record_reference(number: 1, origin: 'unverified')
+        intervening = record_reference(number: 3, issue: 1)
+        answer = record_reference(number: 4)
+        # Older versions left this merge out of the general question's evidence.
+        intervening.update(cancelled_at: Time.now)
+        expect(client.run_challenge_cycle[:resolved]).to eq(1)
+        grade = issue_rows.find { |row| row[:source_task_id] == source.id }
+        expect(grade).to include(task_id: answer.id, challenge_outcome: 'correct')
+        intervening.update(cancelled_at: nil)
+        expect(issue_rows).to include(grade)
+        expect(client.run_challenge_cycle[:resolved]).to eq(0)
       end
 
       it 'rotates equally active sources when there is room for one new question per pass' do

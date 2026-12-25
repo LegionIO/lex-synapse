@@ -13,12 +13,12 @@ module Legion
         class IssueEvidence
           include Legion::Logging::Helper
 
-          def initialize(observations:, **)
+          def initialize(observations:, issued: nil, **)
             ordered = observations.select { |row| valid_observation?(row: row) }.sort_by { |row| row[:signal_id] }
             @changes, @issues = ordered.partition { |row| row[:kind] == 'merged_pull_request' }
             @revisions = @issues.group_by { |row| row[:number] }
             @latest = @revisions.transform_values { |rows| rows.max_by { |row| row.values_at(:occurred_at, :signal_id) } }
-            @targets = @changes.group_by { |row| question_for(change: row) }
+            @targets = @changes.group_by { |row| question_for(change: row, issued: issued) }
           end
 
           def candidates(claimed: [], **)
@@ -43,11 +43,15 @@ module Legion
             { basis: 'next_measurement', prediction: result[:status] == 'verified_closure' ? 'usable' : 'insufficient' }
           end
 
-          def next_result(source:, inputs:, **)
+          def next_result(source:, inputs:, recorded_signal_id: nil, **)
             issue = source if inputs[:basis] == 'observed_issue'
+            owner = issue&.fetch(:signal_id)
             waiting = nil
-            @targets.fetch(issue&.fetch(:signal_id), []).each do |change|
+            @targets.fetch(owner, []).each do |change|
               next unless change[:signal_id] > inputs[:through_signal_id] && change[:parent_id] > inputs[:after_task_id]
+              # Earlier releases reserved merges for every observed opening.
+              # On replay, skip only newly available matches ahead of a saved grade.
+              next if recorded_signal_id && change[:signal_id] < recorded_signal_id && question_for(change: change) != owner
               next if block_given? && !yield(change)
 
               result = classify(change: change, issue: issue)
@@ -84,10 +88,11 @@ module Legion
             row[:closes].is_a?(Array) && row[:closes].all? { |id| id.is_a?(Integer) && id.positive? }
           end
 
-          def question_for(change:)
-            # A named question owns the comparison ahead of a general one.
-            # One merge can cite many issues. It still gets one grade.
+          def question_for(change:, issued: nil)
+            # An issued question retains priority even if its origin expires.
+            # Other openings can establish a reopening but cannot reserve a merge.
             change[:closes].flat_map { |id| @revisions.fetch(id, []) }
+                           .select { |item| !issued || issued.include?(item[:signal_id]) }
                            .select { |item| item[:signal_id] < change[:signal_id] && item[:occurred_at] <= change[:occurred_at] }
                            .max_by { |item| item.values_at(:occurred_at, :signal_id) }&.fetch(:signal_id)
           end

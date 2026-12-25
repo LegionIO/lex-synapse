@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.55] - 2026-12-24
+### Fixed
+- Reserve a linked merge for an issue only after recording a forecast. An opening that never received a question can no longer divert the merge from another issue forecast or the next general measurement. Preserve existing grades and reservations when replaying history.
+
 ## [0.4.54] - 2026-12-24
 ### Fixed
 - Grade a shared future delivery once when late children create overlapping workflow forecasts. The later question owns that result. An earlier question can still use a separate answer that was already known to the later one.

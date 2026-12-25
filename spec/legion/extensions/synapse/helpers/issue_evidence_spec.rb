@@ -49,6 +49,18 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::IssueEvidence do
     expect(assess(record: change.merge(closes: []))).to be_nil
   end
 
+  it 'enforces the original task and signal boundaries when a linked opening has no question' do
+    source = change.merge(signal_id: 1, parent_id: 1, task_id: 2, number: 4, event_id: 'change-4', revision: 'c' * 40,
+                          occurred_at: '2023-12-31T00:00:00Z', closes: [], issue_links: change[:issue_links].merge(issues: []))
+    issue = opening.merge(signal_id: 2, parent_id: 3, task_id: 4)
+    answer = change.merge(signal_id: 3, parent_id: 5, task_id: 6)
+    group = described_class.new(observations: [source, issue, answer], issued: [source[:signal_id]])
+    inputs = group.prediction(source: source).merge(through_signal_id: 1, after_task_id: 1, issued_at: Time.iso8601(created).to_i)
+    expect(group.next_result(source: source, inputs: inputs)).to include(task_id: answer[:task_id])
+    expect(group.next_result(source: source, inputs: inputs.merge(through_signal_id: answer[:signal_id]))).to be_nil
+    expect(group.next_result(source: source, inputs: inputs.merge(after_task_id: answer[:parent_id]))).to be_nil
+  end
+
   it 'keeps a reference claim without independent evidence unconfirmed' do
     expect(assess(record: with_link(closer: nil))).to include(status: 'unconfirmed')
     expect(assess(record: with_link(closer: closer.merge(repository: 'Example/other')))).to include(status: 'unconfirmed')
