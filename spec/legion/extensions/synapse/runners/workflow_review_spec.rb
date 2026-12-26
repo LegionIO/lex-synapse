@@ -188,7 +188,10 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
 
     it 'keeps a low confidence learned rule dormant when the relationship has no rule of its own' do
       edge.update(conditions: nil, transformation: nil, engine: nil)
-      workflow.update(confidence: 0.1, transform: Legion::JSON.dump({ engine: 'jsonpath', template: '$.results.nested' }))
+      workflow.update(confidence: 0.1)
+      expect(client.mutate(synapse_id: workflow.id, mutation_type: 'transform_adjusted',
+                           changes: { transform: Legion::JSON.dump({ engine: 'jsonpath', template: '$.results.nested' }) },
+                           trigger: 'gaia')).to include(success: true)
       expect(evaluate_task(index: 1, included: false)).to include(mode: :observe, allowed: true, transformed: false)
       workflow.update(confidence: 0.55)
       expect(evaluate_task(index: 2)).to include(mode: :filter, allowed: true, transformed: false)
@@ -204,6 +207,17 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
       expect(evaluate_task(index: 1)).to eq(first)
       expect(evaluate_task(index: 2)).to include(result: { synapse_id: 7 })
       expect(signals.count).to eq(2)
+    end
+    it 'does not reapply cleared declarations while replaying a recorded decision' do
+      first = evaluate_task(index: 1)
+      expect(first).to include(result: { synapse_id: 3 })
+
+      edge.update(transformation: nil, engine: nil)
+      expect(evaluate_task(index: 2)).to include(allowed: true, transformed: false,
+                                                 result: { included: true, nested: { synapse_id: 7 } })
+      edge.update(conditions: nil)
+      expect(evaluate_task(index: 3, included: false)).to include(allowed: true, transformed: false)
+      expect(evaluate_task(index: 1)).to eq(first)
     end
 
     it 'holds the child if the declared transformer cannot run, including in observe mode' do
@@ -231,7 +245,8 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
       transformer = double('transformer', transform: { success: true, result: candidate })
       result = client.propose_reactive(synapse: workflow, signal_id: nil, payload: {}, attention_result: { passed: true },
                                        transform_result: { success: false, error: 'validation failed' }, transformer_client: transformer)
-      expect(result[:proposals]).to contain_exactly(have_attributes(proposal_type: 'transform_mutation', challenge_state: 'review_only'))
+      expect(result[:proposals]).to contain_exactly(a_kind_of(Hash))
+      expect(result[:proposals].first).to include(proposal_type: 'transform_mutation', challenge_state: 'review_only')
       expect(client.pending_challenges).to be_empty
 
       edge.update(conditions: nil)
@@ -313,6 +328,16 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
       expect(bridge.recover_outcomes(limit: 1)).to eq(recorded: 1)
       expect(review[:signal].refresh.downstream_outcome).to eq('success')
       expect(review_route.refresh.confidence).to eq(0.72)
+    end
+    it 'passes an out-of-window review without crediting it when recovery is bounded' do
+      review[:task].update(status: 'task.completed', results: nil)
+      review[:signal].update(created_at: Time.now - 604_801)
+      ordinary = delivery(route: workflow, status: 'task.queued')
+      ordinary[:task].update(status: 'task.completed')
+
+      expect(bridge.recover_outcomes(limit: 1)).to eq(recorded: 1)
+      expect(ordinary[:signal].refresh.downstream_outcome).to eq('success')
+      expect(review[:signal].refresh.downstream_outcome).to be_nil
     end
   end
 
@@ -1067,7 +1092,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
     expect { history(tenant_id: [tenant, 'another']) }.to raise_error(ArgumentError, /tenant_id/)
     input = { parent_id: review[:parent].id, tenant_id: [tenant, 'another'] }
     expect(Legion::Extensions::Synapse::Helpers::WorkflowReview.new.ready?(
-             synapse: review_route, payload: { status: 'ready' }, review_task: input, evaluation_key: review[:signal].evaluation_key
+             synapse: review_route.values, payload: { status: 'ready' }, review_task: input, evaluation_key: review[:signal].evaluation_key
            )).to be(false)
   end
 
@@ -1542,6 +1567,22 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
     expect(verdicts.select_map(:outcome)).to eq([nil, nil])
     expect(proposal.refresh.status).to eq('pending')
   end
+  it 'continues beyond a full page of invalid forecast candidates' do
+    Legion::Settings.with_overlay(extensions: { synapse: { workflow_review: { history_limit: 2, min_failures: 2 } } }) do
+      2.times { failure }
+      commit_review(job: review, result: assess)
+      expect(client.run_challenge_cycle).to include(challenged: 1, resolved: 0)
+
+      2.times do
+        held = delivery(route: workflow, status: 'task.completed')
+        held[:signal].update(evaluation_key: nil)
+      end
+      eligible = delivery(route: workflow, status: 'task.completed')
+
+      expect(client.run_challenge_cycle).to include(resolved: 1)
+      expect(eligible[:signal].refresh.downstream_outcome).to eq('success')
+    end
+  end
 
   it 'rolls back both the receipt and grade if delivery is withdrawn while the challenge is being claimed' do
     2.times { failure }
@@ -1555,7 +1596,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
       answer[:task].update(cancelled_at: Time.now) if row[:task_id] == answer[:task].id
       method.call(row: row)
     end
-    forecast = Legion::Extensions::Synapse::Helpers::WorkflowForecast.new(review: inspector, proposal: proposal)
+    forecast = Legion::Extensions::Synapse::Helpers::WorkflowForecast.new(review: inspector, proposal: proposal.values)
     expect(forecast.resolve).to be_falsey
     expect(proposal.refresh.values).to eq(original)
     expect(verdicts.first.outcome).to be_nil

@@ -166,8 +166,9 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
         expect(propose.call[:proposals]).to be_empty
         proposal_overrides.merge!(pain_correlation_threshold: 2, failure_context_limit: 1)
         proposal = propose.call[:proposals].first
-        expect(proposal.proposal_type).to eq('attention_mutation')
-        expect(Legion::JSON.load(proposal.inputs)[:recent_failures]).to eq(1)
+        expect(proposal).to be_a(Hash)
+        expect(proposal).to include(proposal_type: 'attention_mutation', challenge_state: 'review_only')
+        expect(Legion::JSON.load(proposal[:inputs])[:recent_failures]).to eq(1)
         expect(transformer_client).to have_received(:transform).once
       end
 
@@ -234,8 +235,9 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
       expect(proposer.propose_proactive[:proposals]).to be_empty
       pending.update(downstream_outcome: 'failed')
       review = proposer.propose_proactive[:proposals].first
-      expect(review).to have_attributes(proposal_type: 'route_change', challenge_state: 'review_only')
-      expect(Legion::JSON.load(review.inputs)).to include(completed: 3, failed: 2)
+      expect(review).to be_a(Hash)
+      expect(review).to include(proposal_type: 'route_change', challenge_state: 'review_only')
+      expect(Legion::JSON.load(review[:inputs])).to include(completed: 3, failed: 2)
       expect(proposer.propose_proactive[:proposals]).to be_empty
       expect(proposer.run_challenge_cycle).to include(applied: 0)
       expect(synapse.refresh.routing_strategy).to eq('direct')
@@ -265,14 +267,14 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
         expect(proposer.propose_proactive[:proposals]).to be_empty
         proposal_overrides[:success_sample_limit] = 3
         proposal = proposer.propose_proactive[:proposals].first
-        expect(Legion::JSON.load(proposal.inputs)).to include(success_rate: 0.0, sample_size: 3)
+        expect(Legion::JSON.load(proposal[:inputs])).to include(success_rate: 0.0, sample_size: 3)
       end
 
       it 'can analyze drift with success sampling disabled' do
         synapse.update(transform: '{"template":"x"}')
         proposal_overrides.merge!(minimum_sample_size: 2, success_sample_limit: 0, drift_sample_limit: 2, routing_sample_limit: 0)
         proposal = proposer.propose_proactive[:proposals].first
-        expect(Legion::JSON.load(proposal.inputs)).to include(drift_rate: 1.0, sample_size: 2)
+        expect(Legion::JSON.load(proposal[:inputs])).to include(drift_rate: 1.0, sample_size: 2)
       end
 
       it 'includes success rate in inputs' do

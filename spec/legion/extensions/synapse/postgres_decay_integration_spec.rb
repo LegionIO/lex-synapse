@@ -18,10 +18,11 @@ if ENV.key?('SYNAPSE_TEST_PG_SOCKET')
     end
     let(:routes) { Legion::Data::Model::Synapse::Synapse }
     let(:signals) { Legion::Data::Model::Synapse::SynapseSignal }
+    let(:mutations) { Legion::Data::Model::Synapse::SynapseMutation }
     let(:actor) { described_class.allocate }
 
     around do |example|
-      original = [routes, signals].to_h { |model| [model, model.dataset] }
+      original = [routes, signals, mutations].to_h { |model| [model, model.dataset] }
       database.transaction(rollback: :always) do
         raise 'Expected a local test connection' unless database.get(Sequel.function(:inet_server_addr)).nil?
 
@@ -53,6 +54,17 @@ if ENV.key?('SYNAPSE_TEST_PG_SOCKET')
         TrueClass :transform_success
         TrueClass :success_credit_pending
         Integer :latency_ms
+      end
+      database.create_table(mutations.table_name, temp: true) do
+        primary_key :id
+        Integer :synapse_id
+        Integer :version
+        DateTime :created_at
+        String :mutation_type
+        String :before_state
+        String :after_state
+        String :trigger
+        String :outcome
       end
     end
 
@@ -104,6 +116,20 @@ if ENV.key?('SYNAPSE_TEST_PG_SOCKET')
       expect(actor.action(now: now + 39_600)).to eq(decayed: 0)
       expect(routes.get(Sequel.cast(:last_decay_at, :timestamptz))).to eq(now + 7200)
       expect(row.refresh.confidence).to eq(0.6)
+    end
+    it 'keeps mutation and signal windows comparable across worker time zones' do
+      origin = Time.utc(2024, 6, 10, 14, 0)
+      row = active_at(origin - 86_400)
+      allow(Time).to receive(:now).and_return(origin)
+      expect(Legion::Extensions::Synapse::Client.new.evaluate(synapse_id: row.id)[:success]).to be(true)
+
+      allow(Time).to receive(:now).and_return(origin.getlocal('+05:30') + 30)
+      expect(Legion::Extensions::Synapse::Client.new.mutate(
+               synapse_id: row.id, mutation_type: 'confidence_changed', changes: { confidence: 0.55 }, trigger: 'manual'
+             )).to include(success: true)
+
+      expect(mutations.join(:synapse_signals, synapse_id: mutations[:synapse_id])
+                       .where(Sequel[:synapse_mutations][:created_at] > Sequel[:synapse_signals][:created_at]).count).to eq(1)
     end
   end
 end

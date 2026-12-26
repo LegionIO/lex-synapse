@@ -269,4 +269,10 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport do
       end
     end
   end
+  describe '#review_workflow' do
+    it 'requires task and parent lineage identifiers' do
+      expect { reporter.review_workflow(status: 'ready') }.to raise_error(ArgumentError, /task_id/)
+      expect { reporter.review_workflow(status: 'ready', task_id: 1) }.to raise_error(ArgumentError, /parent_id/)
+    end
+  end
 end

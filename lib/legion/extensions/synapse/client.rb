@@ -124,7 +124,7 @@ module Legion
             return { success: false, error: 'proposal requires a concrete change' }
           end
 
-          fields = { status: status, reviewed_at: Time.now }
+          fields = { status: status, reviewed_at: Legion::Data::Model::Synapse::SynapseProposal.instant(value: Time.now) }
           fields[:next_review_at] = nil
           fields[:challenge_state] = nil if proposal.challenge_state == 'challenging'
           changed = Legion::Data::Model::Synapse::SynapseProposal.where(id: proposal_id).exclude(status: 'applied').update(fields)

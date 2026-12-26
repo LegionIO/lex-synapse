@@ -20,7 +20,7 @@ module Legion
               return { success: false, error: 'synapse not found' }
             end
 
-            if Legion::Extensions::Synapse::Helpers::TechnicalCanary.route?(synapse: synapse)
+            if Legion::Extensions::Synapse::Helpers::TechnicalCanary.route?(synapse: synapse.values)
               return { success: false, error: 'a technical canary has a fixed measurement contract' }
             end
 
@@ -73,7 +73,7 @@ module Legion
               Legion::Data::Model::Synapse::SynapseMutation.create(
                 synapse_id:    synapse.id,
                 version:       revert_version,
-                created_at:    Time.now,
+                created_at:    Legion::Data::Model::Synapse::SynapseMutation.instant(value: Time.now),
                 mutation_type: 'confidence_changed',
                 before_state:  Legion::JSON.dump(current_state),
                 after_state:   Legion::JSON.dump(restored_state),

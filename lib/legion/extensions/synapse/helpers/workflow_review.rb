@@ -28,17 +28,18 @@ module Legion
           # A held completion carries no grade. A correlated failure can still
           # settle that review, without reopening any scored delivery.
           def self.signals_awaiting_failure(**)
-            owner = Legion::Extensions::Synapse::Helpers::RelationshipWrapper
             Legion::Data::Model::Synapse::SynapseSignal.unscored.or(
-              downstream_outcome: 'unverified', target_runner_class: owner::REVIEW_TARGET, target_function: owner::REVIEW_FUNCTION
+              downstream_outcome:  'unverified',
+              target_runner_class: Legion::Extensions::Synapse::Helpers::RelationshipWrapper::REVIEW_TARGET,
+              target_function:     Legion::Extensions::Synapse::Helpers::RelationshipWrapper::REVIEW_FUNCTION
             )
           end
 
           def review_completion_outcome(signal:, **)
-            return unless available? && review_route_id == signal.synapse_id
+            return unless available? && review_route_id == signal[:synapse_id]
 
             tasks = Sequel[:tasks]
-            row = review_deliveries.where(Sequel[:synapse_signals][:id] => signal.id, tasks[:id] => signal.task_id, tasks[:status] => 'task.completed')
+            row = review_deliveries.where(Sequel[:synapse_signals][:id] => signal[:id], tasks[:id] => signal[:task_id], tasks[:status] => 'task.completed')
                                    .select_append(tasks[:results]).first
             # A notification may arrive before the destination commits.
             return unless row
@@ -50,13 +51,13 @@ module Legion
           def ready?(synapse:, payload:, review_task:, evaluation_key:, **)
             return false unless payload == { status: 'ready' } && review_task.is_a?(Hash) && review_task.key?(:tenant_id)
             return false unless valid_tenant?(tenant_id: review_task[:tenant_id])
-            return false unless available? && synapse.id == review_route_id
+            return false unless available? && synapse[:id] == review_route_id
 
             parent_id = review_task[:parent_id]
             return false unless parent_id.is_a?(Integer) && parent_id > @after_task_id
-            return false unless evaluation_key == "task:#{parent_id}:relationship:#{synapse.relationship_id}:child:0"
+            return false unless evaluation_key == "task:#{parent_id}:relationship:#{synapse[:relationship_id]}:child:0"
 
-            source = Legion::Data::Model::Task.where(id: parent_id, function_id: synapse.source_function_id, tenant_id: review_task[:tenant_id],
+            source = Legion::Data::Model::Task.where(id: parent_id, function_id: synapse[:source_function_id], tenant_id: review_task[:tenant_id],
                                                      status: 'task.completed', cancelled_at: nil)
             ready_receipt?(value: source.get(:results))
           end
@@ -119,8 +120,10 @@ module Legion
             return @review_route_id if defined?(@review_route_id)
 
             wrapper = Legion::Extensions::Synapse::Helpers::RelationshipWrapper
-            ids = Legion::Data::Model::Relationship.where(name: wrapper::REVIEW_NAME, relationship_type: wrapper::REVIEW_TYPE, active: true)
-                                                   .limit(2).select_map(:id)
+            ids = Legion::Data::Model::Relationship.where(
+              name: Legion::Extensions::Synapse::Helpers::RelationshipWrapper::REVIEW_NAME,
+              relationship_type: Legion::Extensions::Synapse::Helpers::RelationshipWrapper::REVIEW_TYPE, active: true
+            ).limit(2).select_map(:id)
             return unless ids.one?
 
             status = wrapper.status(relationship_id: ids.first)
@@ -155,7 +158,6 @@ module Legion
           def observations(tenant_id:, repository: nil, **)
             tasks = Sequel[:tasks]
             signals = Sequel[:synapse_signals]
-            wrapper = Legion::Extensions::Synapse::Helpers::RelationshipWrapper
             success = { tasks[:status] => 'task.completed', signals[:downstream_outcome] => 'success' }
             failure = { tasks[:status] => %w[task.failed task.exception], signals[:downstream_outcome] => 'failed' }
             held = { tasks[:status] => %w[task.completed task.failed], signals[:downstream_outcome] => 'unverified',
@@ -165,9 +167,9 @@ module Legion
             rows = repository_scope(rows: deliveries, repository: repository, tenant_id: tenant_id)
             rows.where(tasks[:tenant_id] => tenant_id).where(Sequel.|(success, failure, held))
                 .exclude(changed.exists)
-                .exclude(Sequel[:relationships][:relationship_type] => wrapper::REVIEW_TYPE)
-                .exclude(signals[:target_runner_class] => wrapper::REVIEW_TARGET, signals[:target_function] => wrapper::REVIEW_FUNCTION)
-                .exclude(Sequel[:source][:namespace] => wrapper::REVIEW_TARGET, Sequel[:source][:name] => wrapper::REVIEW_FUNCTION)
+                .exclude(Sequel[:relationships][:relationship_type] => Legion::Extensions::Synapse::Helpers::RelationshipWrapper::REVIEW_TYPE)
+                .exclude(signals[:target_runner_class] => Legion::Extensions::Synapse::Helpers::RelationshipWrapper::REVIEW_TARGET,
+                         signals[:target_function]     => Legion::Extensions::Synapse::Helpers::RelationshipWrapper::REVIEW_FUNCTION)
           end
 
           def valid_key?(row:, **)
@@ -183,7 +185,7 @@ module Legion
           end
 
           def measured_outcome(signal:, **)
-            row = deliveries.where(Sequel[:synapse_signals][:id] => signal.id, Sequel[:tasks][:id] => signal.task_id).first
+            row = deliveries.where(Sequel[:synapse_signals][:id] => signal[:id], Sequel[:tasks][:id] => signal[:task_id]).first
             return unless row && %w[task.completed task.failed task.exception].include?(row[:target_status])
             return :unverified unless Legion::Extensions::Synapse::Helpers::TechnicalCanary.measured_repository(row: row)
 
@@ -193,8 +195,10 @@ module Legion
           def issue_deliveries(**)
             return unless @policy[:issue_references] == true && available? && review_route_id
 
-            canary = Legion::Extensions::Synapse::Helpers::TechnicalCanary
-            ids = Legion::Data::Model::Relationship.where(name: canary::NAME, relationship_type: canary::TYPE, active: true).limit(2).select_map(:id)
+            ids = Legion::Data::Model::Relationship.where(
+              name: Legion::Extensions::Synapse::Helpers::TechnicalCanary::NAME,
+              relationship_type: Legion::Extensions::Synapse::Helpers::TechnicalCanary::TYPE, active: true
+            ).limit(2).select_map(:id)
             return unless ids.one?
 
             route = Legion::Extensions::Synapse::Helpers::RelationshipWrapper.status(relationship_id: ids.first)
@@ -243,26 +247,28 @@ module Legion
             previous = workflow_proposals(synapse_id: entry[:synapse_id], repository: entry[:repository], tenant_id: tenant_id)
                        .reverse_order(Sequel[:synapse_proposals][:id]).first
             return unless previous
+
+            previous = previous.values
             # The stored episode already owns its question even if the
             # question's inputs can no longer substantiate a public grade.
-            return previous if !verify && previous.signal_id == entry[:episode_signal_id]
+            return previous if !verify && previous[:signal_id] == entry[:episode_signal_id]
 
-            inputs = json_load(previous.inputs) if previous.inputs.is_a?(String)
+            inputs = json_load(previous[:inputs]) if previous[:inputs].is_a?(String)
             return unless inputs.is_a?(Hash) && inputs[:version] == entry[:version]
 
             if verify
               fields = %i[synapse_id relationship_id runner_class function repository]
-              return unless inputs[:tenant_id] == tenant_id && inputs[:episode_signal_id] == previous.signal_id
+              return unless inputs[:tenant_id] == tenant_id && inputs[:episode_signal_id] == previous[:signal_id]
               return unless inputs.slice(*fields) == entry.slice(*fields) && issuing_review?(inputs: inputs)
             end
 
             signals = Sequel[:synapse_signals]
             successes = observations(tenant_id: tenant_id, repository: entry[:repository])
                         .where(signals[:synapse_id] => entry[:synapse_id], Sequel[:tasks][:status] => 'task.completed')
-                        .where(signals[:id] > previous.signal_id).where(signals[:id] < entry[:episode_signal_id])
+                        .where(signals[:id] > previous[:signal_id]).where(signals[:id] < entry[:episode_signal_id])
             previous unless successes.limit(@policy[:history_limit]).all.any? { |row| valid_key?(row: row) }
           rescue Legion::JSON::ParseError => e
-            handle_exception(e, level: :warn, operation: :read_workflow_prediction, proposal_id: previous.id)
+            handle_exception(e, level: :warn, operation: :read_workflow_prediction, proposal_id: previous[:id])
             nil
           end
 

@@ -24,7 +24,7 @@ module Legion
               log.warn("#{__method__} rejected synapse_id=#{synapse_id} reason=not_found")
               return { success: false, error: 'synapse not found' }
             end
-            if Legion::Extensions::Synapse::Helpers::TechnicalCanary.route?(synapse: synapse)
+            if Legion::Extensions::Synapse::Helpers::TechnicalCanary.route?(synapse: synapse.values)
               return { success: false, error: 'a technical canary has a fixed measurement contract' }
             end
 
@@ -40,7 +40,7 @@ module Legion
             log.debug { "mutate synapse_id=#{synapse_id} type=#{mutation_type} trigger=#{trigger}" }
             result = synapse.db.transaction do
               synapse.lock!
-              if Legion::Extensions::Synapse::Helpers::RelationshipWrapper.rule_change_blocked?(synapse: synapse, type: mutation_type)
+              if Legion::Extensions::Synapse::Helpers::RelationshipWrapper.rule_change_blocked?(synapse: synapse.values, type: mutation_type)
                 log.warn("mutate rejected synapse_id=#{synapse_id} type=#{mutation_type} reason=relationship_rule")
                 next { success: false, reason: :relationship_rule, error: 'the registered relationship owns this rule' }
               end
@@ -54,7 +54,7 @@ module Legion
               Legion::Data::Model::Synapse::SynapseMutation.create(
                 synapse_id:    synapse.id,
                 version:       new_version,
-                created_at:    Time.now,
+                created_at:    Legion::Data::Model::Synapse::SynapseMutation.instant(value: Time.now),
                 mutation_type: mutation_type,
                 before_state:  Legion::JSON.dump(before_state),
                 after_state:   Legion::JSON.dump(after_state),

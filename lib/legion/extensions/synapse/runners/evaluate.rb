@@ -33,7 +33,7 @@ module Legion
             identity = evaluation_identity(synapse: synapse, context: context, payload: payload)
             return { success: false, passed: false, reason: :unverified_event } unless identity
 
-            declared = context.key?(:relationship_input) ? Legion::Extensions::Synapse::Helpers::RelationshipWrapper.declared_rules(synapse: synapse) : {}
+            declared = declared_evaluation_rules(synapse: synapse, context: context)
             unless declared
               log.warn("evaluate rejected synapse_id=#{synapse.id} reason=stale_relationship")
               return { success: false, passed: false, reason: :stale_relationship }
@@ -57,7 +57,7 @@ module Legion
             # Unavailable execution provides no evidence for learning.
             if transform_result[:unavailable]
               return unavailable_result(mode: mode, payload: payload, passed: attention_result[:passed], error: transform_result[:error],
-                                        start_time: start_time, passthrough: mode == :observe && declared.empty?)
+                                        start_time: start_time, passthrough: mode == :observe && declared[:declared].empty?)
             end
 
             elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - start_time
@@ -81,18 +81,24 @@ module Legion
 
           private
 
+          def declared_evaluation_rules(synapse:, context:)
+            return Legion::Extensions::Synapse::Helpers::RelationshipWrapper.effective_rules(synapse: synapse.values) if context.key?(:relationship_input)
+
+            { declared: {}, rules: { attention: synapse.attention, transform: synapse.transform } }
+          end
+
           def evaluate_rules(synapse:, payload:, input:, declared:, mode:, conditioner_client:, transformer_client:)
-            attention = check_attention(rule: declared.fetch(:attention, synapse.attention), payload: input,
-                                        observe: mode == :observe && !declared.key?(:attention), conditioner_client: conditioner_client)
+            attention = check_attention(rule: declared[:rules][:attention], payload: input,
+                                        observe: mode == :observe && !declared[:declared].key?(:attention), conditioner_client: conditioner_client)
             log.debug { "evaluate attention measured=#{attention[:observed_passed]} passed=#{attention[:passed]}" }
             return [attention, attention] if attention[:unavailable]
 
-            unless attention[:passed] && (declared.key?(:transform) || %i[transform autonomous].include?(mode))
+            unless attention[:passed] && (declared[:declared].key?(:transform) || %i[transform autonomous].include?(mode))
               return [attention, { success: attention[:passed], result: payload }]
             end
 
             transformed = run_transform(synapse: synapse, payload: payload, transformer_client: transformer_client,
-                                        input: input, rule: declared.fetch(:transform, synapse.transform))
+                                        input: input, rule: declared[:rules][:transform])
             [attention, transformed]
           end
 
@@ -170,10 +176,10 @@ module Legion
 
           def evaluation_identity(synapse:, context:, payload:)
             key = context[:evaluation_key] if context.key?(:relationship_input)
-            return { key: key } unless Legion::Extensions::Synapse::Helpers::TechnicalCanary.route?(synapse: synapse)
+            return { key: key } unless Legion::Extensions::Synapse::Helpers::TechnicalCanary.route?(synapse: synapse.values)
             return if settings[:enabled] == false
 
-            event = Legion::Extensions::Synapse::Helpers::TechnicalCanary.evaluation_key(synapse: synapse, task_key: key, payload: payload)
+            event = Legion::Extensions::Synapse::Helpers::TechnicalCanary.evaluation_key(synapse: synapse.values, task_key: key, payload: payload)
             { key: event, task_key: key } if event
           end
 
@@ -181,7 +187,7 @@ module Legion
             return if key.nil?
             raise ArgumentError, 'evaluation_key must be a nonempty string' unless key.is_a?(String) && !key.strip.empty?
 
-            Legion::Data::Model::Synapse::SynapseSignal.first(synapse_id: synapse_id, evaluation_key: key)
+            Legion::Data::Model::Synapse::SynapseSignal[synapse_id: synapse_id, evaluation_key: key]
           end
 
           def record_evaluation(synapse:, identity:, mode:, payload:, observed_at:, elapsed:, attention:, transform:)

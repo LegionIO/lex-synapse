@@ -23,7 +23,7 @@ module Legion
               log.debug('propose_reactive skipped reason=disabled')
               return { proposals: [] }
             end
-            return { proposals: [] } if Legion::Extensions::Synapse::Helpers::RelationshipWrapper.fixed_route?(synapse: synapse)
+            return { proposals: [] } if Legion::Extensions::Synapse::Helpers::RelationshipWrapper.fixed_route?(synapse: synapse.values)
 
             unless transformer_client
               log.warn("propose_reactive skipped reason=transformer_unavailable signal_id=#{signal_id}")
@@ -68,7 +68,7 @@ module Legion
             Legion::Data::Model::Synapse::Synapse.where(status: 'active').order(:id).all.each do |synapse|
               break if all_proposals.size >= max_per_run
               next unless Legion::Extensions::Synapse::Helpers::Confidence.can_self_modify?(confidence: synapse.confidence)
-              next if Legion::Extensions::Synapse::Helpers::RelationshipWrapper.fixed_route?(synapse: synapse)
+              next if Legion::Extensions::Synapse::Helpers::RelationshipWrapper.fixed_route?(synapse: synapse.values)
 
               transform = analyze_success_rate(synapse) || analyze_payload_drift(synapse)
               all_proposals << transform if transform
@@ -246,7 +246,7 @@ module Legion
             # Diagnostics and malformed model replies cannot become a live
             # rule through a subsequent low-impact conflict check.
             review_only ||= trigger == 'proactive' || !concrete_rule?(type: proposal_type, candidate: Legion::JSON.load(output))
-            review_only ||= Legion::Extensions::Synapse::Helpers::RelationshipWrapper.rule_change_blocked?(synapse: synapse, type: proposal_type)
+            review_only ||= Legion::Extensions::Synapse::Helpers::RelationshipWrapper.rule_change_blocked?(synapse: synapse.values, type: proposal_type)
             proposal = Legion::Data::Model::Synapse::SynapseProposal.create(
               synapse_id:      synapse.id,
               signal_id:       signal_id,
@@ -259,7 +259,7 @@ module Legion
               challenge_state: review_only ? 'review_only' : nil
             )
             log.debug { "proposal created id=#{proposal.id} synapse_id=#{synapse.id} trigger=#{trigger} type=#{proposal_type}" }
-            proposal
+            proposal.values
           end
 
           def concrete_rule?(type:, candidate:)

@@ -49,7 +49,7 @@ RSpec.describe Legion::Extensions::Synapse, 'routing settings' do
     overrides = { routing_strategy: 'weighted', crystallize: { emergence_threshold: 2 } }
     Legion::Settings.with_overlay(extensions: { synapse: overrides }) do
       expect(synapse.routing_strategy).to eq('weighted')
-      wrapped = Legion::Extensions::Synapse::Helpers::RelationshipWrapper.wrap({ id: 99, trigger_function_id: 1, function_id: 2 })
+      wrapped = Legion::Extensions::Synapse::Helpers::RelationshipWrapper.wrap(relationship: { id: 99, trigger_function_id: 1, function_id: 2 })
       expect(wrapped.routing_strategy).to eq('weighted')
       expect(client.crystallize(signal_pairs: [{ source_function_id: 8, target_function_id: 9, count: 2 }])[:count]).to eq(1)
       entry = { content_type: 'synapse_pattern', confidence: 0.8, content: { source_function_id: 10, target_function_id: 11 } }

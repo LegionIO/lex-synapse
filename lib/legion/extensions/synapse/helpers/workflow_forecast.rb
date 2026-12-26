@@ -23,15 +23,15 @@ module Legion
           def initialize(review:, proposal:, **)
             @review = review
             @proposal = proposal
-            @inputs = json_load(proposal.inputs) if proposal.inputs.is_a?(String)
-            @output = json_load(proposal.output) if proposal.output.is_a?(String)
+            @inputs = json_load(proposal[:inputs]) if proposal[:inputs].is_a?(String)
+            @output = json_load(proposal[:output]) if proposal[:output].is_a?(String)
           rescue Legion::JSON::ParseError => e
-            handle_exception(e, level: :warn, operation: :read_workflow_forecast, proposal_id: proposal.id)
+            handle_exception(e, level: :warn, operation: :read_workflow_forecast, proposal_id: proposal[:id])
           end
 
           def resolve(**)
             vote = workflow_vote
-            return false unless vote && vote.outcome.nil? && vote.resolved_at.nil? && @proposal.status == 'pending'
+            return false unless vote && vote.outcome.nil? && vote.resolved_at.nil? && @proposal[:status] == 'pending'
             return false unless forecast? && !@output.key?(:observation) && @review.issuing_review?(inputs: @inputs)
 
             signal = delivery
@@ -39,7 +39,7 @@ module Legion
           end
 
           def projection(include_reviews:, **)
-            result = { proposal_id: @proposal.id }
+            result = { proposal_id: @proposal[:id] }
             vote = workflow_vote
             return result unless vote
 
@@ -58,14 +58,14 @@ module Legion
           private
 
           def workflow_vote
-            return unless @proposal.proposal_type == 'workflow_review' && @proposal.challenge_state == 'review_only' && @proposal.trigger == 'proactive'
+            return unless @proposal[:proposal_type] == 'workflow_review' && @proposal[:challenge_state] == 'review_only' && @proposal[:trigger] == 'proactive'
 
-            votes = Legion::Data::Model::Synapse::SynapseChallenge.where(proposal_id: @proposal.id, challenger_type: 'workflow').limit(2).all
+            votes = Legion::Data::Model::Synapse::SynapseChallenge.where(proposal_id: @proposal[:id], challenger_type: 'workflow').limit(2).all
             votes.first if votes.one? && votes.first.verdict == 'support'
           end
 
           def forecast?
-            return false unless @inputs.is_a?(Hash) && @inputs[:episode_signal_id] == @proposal.signal_id && @inputs[:synapse_id] == @proposal.synapse_id
+            return false unless @inputs.is_a?(Hash) && @inputs[:episode_signal_id] == @proposal[:signal_id] && @inputs[:synapse_id] == @proposal[:synapse_id]
 
             @output.is_a?(Hash) && @output.except(:observation) == self.class.question
           end
@@ -74,13 +74,25 @@ module Legion
             signals = Sequel[:synapse_signals]
             tasks = Sequel[:tasks]
             rows = @review.observations(tenant_id: @inputs[:tenant_id], repository: @inputs[:repository])
-                          .where(signals[:synapse_id] => @proposal.synapse_id, Sequel[:synapses][:version] => @inputs.fetch(:version),
+                          .where(signals[:synapse_id] => @proposal[:synapse_id], Sequel[:synapses][:version] => @inputs.fetch(:version),
                                  tasks[:relationship_id] => @inputs.fetch(:relationship_id),
                                  signals[:target_runner_class] => @inputs.fetch(:runner_class), signals[:target_function] => @inputs.fetch(:function))
                           .where(signals[:id] > @inputs.fetch(:through_signal_id)).exclude(signals[:task_id] => @inputs.fetch(:task_ids))
             rows = rows.where(tasks[:id] > @inputs[:after_task_id]).where(tasks[:parent_id] > @inputs[:after_task_id]) if @inputs.key?(:after_task_id)
             rows = rows.where(signals[:id] => signal_id) if signal_id
-            rows.order(signals[:id]).limit(settings[:workflow_review][:history_limit]).all.find { |row| @review.valid_key?(row: row) }
+
+            after_signal_id = @inputs.fetch(:through_signal_id)
+            page_limit = settings[:workflow_review][:history_limit]
+            loop do
+              page = rows.where(signals[:id] > after_signal_id).order(signals[:id]).limit(page_limit).all
+              break if page.empty?
+
+              eligible = page.find { |row| @review.valid_key?(row: row) }
+              return eligible if eligible
+
+              after_signal_id = page.last[:signal_id]
+            end
+            nil
           end
 
           def observation(signal:, vote:)
@@ -103,25 +115,26 @@ module Legion
           # forecast if its parent or signal was already known to the next one.
           def eligibility(signal:)
             proposals = Sequel[:synapse_proposals]
-            later = @review.workflow_proposals(synapse_id: @proposal.synapse_id, tenant_id: @inputs[:tenant_id], repository: @inputs[:repository])
-                           .where(proposals[:id] > @proposal.id).where(proposals[:signal_id] < signal[:signal_id]).order(proposals[:id]).first
+            later = @review.workflow_proposals(synapse_id: @proposal[:synapse_id], tenant_id: @inputs[:tenant_id], repository: @inputs[:repository])
+                           .where(proposals[:id] > @proposal[:id]).where(proposals[:signal_id] < signal[:signal_id]).order(proposals[:id]).first
             return :eligible unless later
 
-            inputs = json_load(later.inputs) if later.inputs.is_a?(String)
+            later = later.values
+            inputs = json_load(later[:inputs]) if later[:inputs].is_a?(String)
             scope = %i[synapse_id relationship_id version tenant_id repository]
             return :unverified unless inputs.is_a?(Hash) && inputs.slice(*scope) == @inputs.slice(*scope)
-            return :unverified unless inputs[:episode_signal_id] == later.signal_id && @review.issuing_review?(inputs: inputs)
+            return :unverified unless inputs[:episode_signal_id] == later[:signal_id] && @review.issuing_review?(inputs: inputs)
             return :eligible if signal[:signal_id] <= inputs[:through_signal_id]
             return :superseded unless inputs.key?(:after_task_id)
 
             signal.values_at(:task_id, :parent_id).all? { |id| id > inputs[:after_task_id] } ? :superseded : :eligible
           rescue Legion::JSON::ParseError => e
-            handle_exception(e, level: :warn, operation: :read_later_workflow_forecast, proposal_id: later.id)
+            handle_exception(e, level: :warn, operation: :read_later_workflow_forecast, proposal_id: later[:id])
             :unverified
           end
 
           def observed_outcome(vote:)
-            return unless @proposal.status == 'challenged'
+            return unless @proposal[:status] == 'challenged'
 
             if @output.key?(:observation)
               saved = @output[:observation]
@@ -151,32 +164,33 @@ module Legion
             receipt = observation(signal: signal, vote: vote)
             output = @output.merge(observation: receipt)
             verdict = grade(outcome: receipt[:outcome])
-            options = @proposal.db.database_type == :sqlite ? { mode: :immediate } : {}
-            @proposal.db.transaction(savepoint: true, **options) do
-              identifiers = @proposal.values.slice(:id, :synapse_id, :signal_id, :proposal_type, :trigger, :inputs, :output, :status, :challenge_state)
-              owned = Legion::Data::Model::Synapse::SynapseProposal.where(identifiers)
+            proposal_model = Legion::Data::Model::Synapse::SynapseProposal
+            options = proposal_model.db.database_type == :sqlite ? { mode: :immediate } : {}
+            proposal_model.db.transaction(savepoint: true, **options) do
+              identifiers = @proposal.slice(:id, :synapse_id, :signal_id, :proposal_type, :trigger, :inputs, :output, :status, :challenge_state)
+              owned = proposal_model.where(identifiers)
               next false unless owned.for_update.first
 
               # A competing worker can withdraw a task while we wait for
               # this proposal. Check both sides again under the claim.
               next false unless @review.issuing_review?(inputs: @inputs) && delivery(signal_id: signal[:signal_id]) == signal
 
-              now = Time.now
+              now = proposal_model.instant(value: Time.now)
               case eligibility(signal: signal)
               when :unverified then next false
               when :superseded
                 owned.update(status: 'expired', reviewed_at: now, next_review_at: nil)
-                log.info("workflow_review action=expire proposal_id=#{@proposal.id} reason=later_forecast")
+                log.info("workflow_review action=expire proposal_id=#{@proposal[:id]} reason=later_forecast")
                 next false
               end
               next false if owned.update(status: 'challenged', reviewed_at: now, next_review_at: nil, output: json_dump(output)).zero?
 
-              target = Legion::Data::Model::Synapse::SynapseChallenge.where(id: vote.id, proposal_id: @proposal.id, challenger_type: 'workflow',
+              target = Legion::Data::Model::Synapse::SynapseChallenge.where(id: vote.id, proposal_id: @proposal[:id], challenger_type: 'workflow',
                                                                             verdict: 'support', outcome: nil, resolved_at: nil)
               reason = reasoning(task_id: signal[:task_id], outcome: receipt[:outcome])
               raise Sequel::Rollback unless target.update(reasoning: reason, outcome: verdict, resolved_at: now) == 1
 
-              log.info("workflow_review action=grade proposal_id=#{@proposal.id} challenge_id=#{vote.id} task_id=#{signal[:task_id]} " \
+              log.info("workflow_review action=grade proposal_id=#{@proposal[:id]} challenge_id=#{vote.id} task_id=#{signal[:task_id]} " \
                        "observed=#{receipt[:outcome]} outcome=#{verdict}")
               true
             end

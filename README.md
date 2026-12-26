@@ -352,14 +352,14 @@ stops future enrollment and leaves existing records alone. Passing explicit
 
 The wrapper reads `trigger_id`, `action_id` and `engine` from a Data relationship.
 A condition can reference `results.label` and `function_args.scheduled`. The
-JSONPath engine can select `$.results.record` for the destination. Existing
-callers can still supply their original positional hash.
+JSONPath engine can select `$.results.record` for the destination. Callers pass
+the relationship through the named `relationship:` keyword.
 
 ```ruby
 relationship = { id: 42, trigger_function_id: 1, function_id: 2,
                  conditions: '{"all":[{"fact":"results.label","operator":"equal","value":"warehouse"}]}',
                  transformation: '{"template":"$.results.record","engine":"jsonpath"}' }
-synapse = Legion::Extensions::Synapse::Helpers::RelationshipWrapper.wrap(relationship)
+synapse = Legion::Extensions::Synapse::Helpers::RelationshipWrapper.wrap(relationship: relationship)
 ```
 
 ### Review a workflow after GAIA prepares a goal
@@ -685,7 +685,7 @@ The challenge cycle automatically applies auto-accepted proposals. HIGH/CRITICAL
 
 ### Idle decay timing
 
-On PostgreSQL, use one session time zone for all workers sharing the same Synapse tables. The route and signal timestamps store wall time without an offset. Starting in 0.4.51, the evaluator stores each new observation in the session zone. Decay reads those values as instants and stops at the earlier of the database and application clocks. The active-route query includes the latest signal for each route.
+On PostgreSQL, use one session time zone for all workers sharing the same Synapse tables. The route and signal timestamps store wall time without an offset. Starting in 0.4.51, the evaluator stores each new observation in the session zone; 0.4.56 applies the same session-instant boundary to mutation and review cutoffs. Decay reads those values as instants and stops at the earlier of the database and application clocks. The active-route query includes the latest signal for each route.
 
 Upgrade every writer and reader together. A checkpoint already ahead of the database clock stays unchanged. Look for `reason=future_checkpoint` in the decay log and compare `ahead_seconds` with the worker clocks and PostgreSQL session zones. Decay resumes after a full idle hour beyond that checkpoint or a newer signal, whichever came later. Earlier confidence adjustments and history stay intact. This release does not require a migration.
 

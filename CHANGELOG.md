@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.56] - 2026-12-26
+### Fixed
+- Return plain proposal and workflow forecast data across runner and helper boundaries instead of live Sequel records.
+- Require named relationship and workflow lineage inputs, keep review definitions synchronized, and preserve skipped review metadata.
+- Prevent stale recovery and forecast candidates from starving later work, preserve cleared relationship declarations, and keep PostgreSQL mutation/review timestamps on the signal time basis.
+- Remove the dead transform schema key and guard technical canary routing on the task model.
+
 ## [0.4.55] - 2026-12-24
 ### Fixed
 - Reserve a linked merge for an issue only after recording a forecast. An opening that never received a question can no longer divert the merge from another issue forecast or the next general measurement. Preserve existing grades and reservations when replaying history.

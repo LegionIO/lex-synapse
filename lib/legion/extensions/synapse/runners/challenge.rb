@@ -248,8 +248,11 @@ module Legion
             # A replacement or reversion ends this proposal's observation
             # window. Its pending deliveries may still finish later.
             replacement = Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: proposal.synapse_id)
-                                                                       .where { created_at > cutoff }.min(:created_at)
-            signals = signals.where { created_at < replacement } if replacement
+                                                                       .where { created_at > cutoff }
+            if replacement.any?
+              boundary = replacement.select(Sequel.function(:min, Sequel[:synapse_mutations][:created_at]))
+              signals = signals.where(Sequel[:synapse_signals][:created_at] < boundary)
+            end
             # A filter rejection has no transform verdict. A dispatched task
             # must finish before it can earn credit for a routing decision.
             completed = { downstream_outcome: Legion::Extensions::Synapse::Helpers::Confidence::VALID_OUTCOMES }
@@ -292,7 +295,9 @@ module Legion
               end
               raise Sequel::Error, result[:error] unless result[:success]
 
-              Legion::Data::Model::Synapse::SynapseProposal.where(id: proposal.id).update(reviewed_at: Time.now)
+              Legion::Data::Model::Synapse::SynapseProposal.where(id: proposal.id).update(
+                reviewed_at: Legion::Data::Model::Synapse::SynapseProposal.instant(value: Time.now)
+              )
               result.merge(proposal_id: proposal.id, status: 'applied', decision: 'applied')
             end
           end

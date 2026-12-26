@@ -26,7 +26,7 @@ module Legion
             def status(relationship_id:, include_disabled: false, **)
               return { success: false, reason: :invalid_id } unless relationship_id.is_a?(Integer) && relationship_id.positive?
 
-              row = Legion::Data::Model::Relationship.where(id: relationship_id).first
+              row = Legion::Data::Model::Relationship[relationship_id]
               inspect_relationship(row: row, include_disabled: include_disabled).merge(relationship_id: relationship_id)
             end
 
@@ -47,9 +47,9 @@ module Legion
             end
 
             def review_route?(synapse:, **)
-              return false unless synapse.relationship_id && Array(Legion::Data::Models.loaded_models).include?('relationship')
+              return false unless synapse[:relationship_id] && Array(Legion::Data::Models.loaded_models).include?('relationship')
 
-              Legion::Data::Model::Relationship.where(id: synapse.relationship_id)
+              Legion::Data::Model::Relationship.where(id: synapse[:relationship_id])
                                                .where(Sequel.|({ relationship_type: REVIEW_TYPE }, { name: REVIEW_NAME })).any?
             end
 
@@ -61,13 +61,32 @@ module Legion
             # declared conditions and mapping still apply at every score.
             # Standalone callers can use Synapse without a Tasker catalog.
             def declared_rules(synapse:, **)
-              return {} unless synapse.relationship_id && Array(Legion::Data::Models.loaded_models).include?('relationship')
+              return {} unless synapse[:relationship_id] && Array(Legion::Data::Models.loaded_models).include?('relationship')
 
-              row = Legion::Data::Model::Relationship.first(id: synapse.relationship_id, active: true,
-                                                            trigger_id: synapse.source_function_id, action_id: synapse.target_function_id)
+              row = Legion::Data::Model::Relationship[id: synapse[:relationship_id], active: true,
+                                                      trigger_id: synapse[:source_function_id], action_id: synapse[:target_function_id]]
               return unless row
 
               { attention: stored_conditions(conditions: row[:conditions]), transform: stored_transform(row: row) }.compact
+            end
+
+            def effective_rules(synapse:, **)
+              unless synapse[:relationship_id] && Array(Legion::Data::Models.loaded_models).include?('relationship')
+                return { declared: {}, rules: { attention: synapse[:attention], transform: synapse[:transform] } }
+              end
+
+              row = Legion::Data::Model::Relationship[id: synapse[:relationship_id], active: true,
+                                                      trigger_id: synapse[:source_function_id], action_id: synapse[:target_function_id]]
+              return unless row
+
+              declared = { attention: stored_conditions(conditions: row[:conditions]), transform: stored_transform(row: row) }
+              rules = declared.transform_keys(&:to_sym)
+              rules.each_key do |field|
+                next if rules[field]
+
+                rules[field] = synapse[field] if learned_override?(synapse: synapse, field: field)
+              end
+              { declared: declared.compact, rules: rules }
             end
 
             def rule_change_blocked?(synapse:, type:, **)
@@ -107,10 +126,10 @@ module Legion
                 .naked
             end
 
-            # Keep the original positional relationship Hash and accept Data's
-            # Relationship model directly, as well as named arguments.
-            def wrap(record = nil, relationship: record, **fields)
-              row = relationship || fields
+            # Accept a Data relationship model or a plain relationship Hash
+            # through the required named input.
+            def wrap(relationship:, **)
+              row = relationship
               id = row[:id] || row[:relationship_id]
               raise ArgumentError, 'relationship id is required' unless id
 
@@ -134,7 +153,7 @@ module Legion
               )
             end
 
-            def unwrap(id = nil, synapse_id: id, **)
+            def unwrap(synapse_id:, **)
               synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
               return { success: false, error: 'synapse not found' } unless synapse
               return { success: false, error: 'not a wrapped relationship' } unless synapse.relationship_id
@@ -144,6 +163,23 @@ module Legion
             end
 
             private
+
+            def learned_override?(synapse:, field:)
+              current = synapse[field]
+              return false if current.nil?
+
+              Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse[:id]).order(Sequel.desc(:version))
+                                                           .select_map(:after_state).each do |state|
+                next unless state.is_a?(String)
+
+                decoded = Legion::JSON.load(state)
+                return decoded[field] == current if decoded.is_a?(Hash) && decoded.key?(field)
+              end
+              false
+            rescue Legion::JSON::ParseError => e
+              handle_exception(e, level: :warn, operation: :read_learned_override, synapse_id: synapse[:id])
+              false
+            end
 
             def inspect_relationship(row:, include_disabled:)
               return { success: false, reason: :missing } unless row
@@ -172,9 +208,10 @@ module Legion
             end
 
             def valid_canary_binding?(row:, source:, target:)
-              canary = Legion::Extensions::Synapse::Helpers::TechnicalCanary
-              return true unless row[:name] == canary::NAME || row[:relationship_type] == canary::TYPE || target[:namespace] == canary::TARGET
-              return false unless canary.valid?(row: row, source: source, target: target)
+              return true unless row[:name] == Legion::Extensions::Synapse::Helpers::TechnicalCanary::NAME ||
+                                 row[:relationship_type] == Legion::Extensions::Synapse::Helpers::TechnicalCanary::TYPE ||
+                                 target[:namespace] == Legion::Extensions::Synapse::Helpers::TechnicalCanary::TARGET
+              return false unless Legion::Extensions::Synapse::Helpers::TechnicalCanary.valid?(row: row.values, source: source, target: target)
 
               Legion::Data::Model::Synapse::Synapse.where(relationship_id: row.id).exclude(attention: nil, transform: nil).none?
             end
@@ -245,7 +282,7 @@ module Legion
                 template = decoded
               end
 
-              Legion::JSON.dump({ template: template, engine: engine, schema: row[:schema] }.compact)
+              Legion::JSON.dump({ template: template, engine: engine }.compact)
             end
           end
         end

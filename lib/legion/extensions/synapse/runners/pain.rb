@@ -25,7 +25,7 @@ module Legion
               return { success: false, error: 'synapse not found' }
             end
 
-            if Legion::Extensions::Synapse::Helpers::TechnicalCanary.route?(synapse: synapse)
+            if Legion::Extensions::Synapse::Helpers::TechnicalCanary.route?(synapse: synapse.values)
               return { success: false, error: 'a technical canary requires a verified destination outcome' }
             end
 

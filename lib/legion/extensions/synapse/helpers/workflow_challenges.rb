@@ -63,7 +63,6 @@ module Legion
               next false unless route
               next false if @review.prior_review(entry: finding, tenant_id: tenant_id)
 
-              key = { synapse_id: route.id, signal_id: finding[:episode_signal_id], proposal_type: 'workflow_review' }
               signal_id = Legion::Data::Model::Synapse::SynapseSignal.max(:id)
               # A late signal or another child of an existing parent is not
               # independent work initiated after this forecast.
@@ -72,9 +71,10 @@ module Legion
               next false unless @review.issuing_review?(inputs: inputs)
 
               proposal = Legion::Data::Model::Synapse::SynapseProposal.create(
-                **key, trigger: 'proactive', status: 'pending', challenge_state: 'review_only',
-                       inputs: json_dump(inputs), output: json_dump(Legion::Extensions::Synapse::Helpers::WorkflowForecast.question),
-                       rationale: "#{finding[:failures]} consecutive failures. Check the next completed delivery on this route."
+                synapse_id: route.id, signal_id: finding[:episode_signal_id], proposal_type: 'workflow_review',
+                trigger: 'proactive', status: 'pending', challenge_state: 'review_only',
+                inputs: json_dump(inputs), output: json_dump(Legion::Extensions::Synapse::Helpers::WorkflowForecast.question),
+                rationale: "#{finding[:failures]} consecutive failures. Check the next completed delivery on this route."
               )
               Legion::Data::Model::Synapse::SynapseChallenge.create(
                 proposal_id: proposal.id, challenger_type: 'workflow', challenger_confidence: nil, verdict: 'support',
@@ -92,7 +92,7 @@ module Legion
             ).order(Sequel.asc(:next_review_at, nulls: :first), :id).limit(limit + 1).all
             resolved = 0
             proposals.first(limit).each do |proposal|
-              forecast = Legion::Extensions::Synapse::Helpers::WorkflowForecast.new(review: @review, proposal: proposal)
+              forecast = Legion::Extensions::Synapse::Helpers::WorkflowForecast.new(review: @review, proposal: proposal.values)
               if forecast.resolve
                 resolved += 1
               elsif proposals.size > limit

@@ -37,12 +37,17 @@ module Legion
                                   workflow_outcomes_1h: { type: :array }, pending_reviews: { type: :array } }
             definition :review_workflow,
                        desc: 'Check a registered workflow for repeated technical failures and verified recoveries.',
-                       remote_invocable: true, mcp_exposed: false,
-                       inputs: { status: { type: :string, required: true } },
-                       outputs: { success: { type: :boolean }, measured: { type: :boolean }, checks: { type: :array }, recoveries: { type: :array } }
+                       remote_invocable: true, mcp_exposed: false, idempotent: true,
+                       inputs: { status: { type: :string, required: true }, task_id: { type: :integer, required: true },
+                                 parent_id: { type: :integer, required: true }, master_id: { type: :integer, required: false },
+                                 tenant_id: { type: :string, required: false } },
+                       outputs: { success: { type: :boolean }, measured: { type: :boolean, required: false },
+                                  checks: { type: :array, required: false }, recoveries: { type: :array, required: false },
+                                  through_signal_id: { type: :integer, required: false },
+                                  status: { type: :string, required: false }, reason: { type: :string, required: false } }
           end
 
-          def review_workflow(status:, task_id: nil, parent_id: nil, master_id: nil, **context)
+          def review_workflow(status:, task_id:, parent_id:, master_id: nil, **context)
             Legion::Extensions::Synapse::Helpers::WorkflowReview.new.review(
               status: status, task_id: task_id, parent_id: parent_id, master_id: master_id, **context.slice(:tenant_id)
             )

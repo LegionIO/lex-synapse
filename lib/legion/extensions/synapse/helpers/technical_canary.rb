@@ -22,9 +22,10 @@ module Legion
 
           class << self
             def route?(synapse:, **)
-              return false unless synapse.relationship_id && Array(Legion::Data::Models.loaded_models).include?('relationship')
+              return false unless synapse[:relationship_id] &&
+                                  %w[relationship task].all? { |name| Array(Legion::Data::Models.loaded_models).include?(name) }
 
-              Legion::Data::Model::Relationship.where(id: synapse.relationship_id)
+              Legion::Data::Model::Relationship.where(id: synapse[:relationship_id])
                                                .where(Sequel.|({ relationship_type: TYPE }, { name: NAME })).any?
             end
 
@@ -32,7 +33,7 @@ module Legion
               return false unless row[:name] == NAME && row[:relationship_type] == TYPE
               return false if row[:active] && row[:status] != 'active'
               return false unless row[:allow_new_chains] && row[:delay].zero?
-              return false if row[:debug] || !row.values.values_at(:conditions, :transformation, :engine, :options, :chain_id).all?(&:nil?)
+              return false if row[:debug] || !row.values_at(:conditions, :transformation, :engine, :options, :chain_id).all?(&:nil?)
 
               source.values_at(:extension, :namespace, :name, :remote_invocable) == ['github', SOURCE, 'collect', true] &&
                 target.values_at(:extension, :namespace, :name, :remote_invocable) == ['eval_canary', TARGET, 'evaluate_change', true]
@@ -42,13 +43,13 @@ module Legion
             # new poll gets a different parent ID, but cannot own the event twice.
             def evaluation_key(synapse:, task_key:, payload:, **)
               return unless task_key.is_a?(String)
-              return unless task_key.match?(/\Atask:[1-9]\d*:relationship:#{synapse.relationship_id}:child:0\z/)
+              return unless task_key.match?(/\Atask:[1-9]\d*:relationship:#{synapse[:relationship_id]}:child:0\z/)
 
-              status = Legion::Extensions::Synapse::Helpers::RelationshipWrapper.status(relationship_id: synapse.relationship_id)
-              return unless status[:synapse_id] == synapse.id
+              status = Legion::Extensions::Synapse::Helpers::RelationshipWrapper.status(relationship_id: synapse[:relationship_id])
+              return unless status[:synapse_id] == synapse[:id]
 
               parent = Legion::Data::Model::Task.where(id: task_key.split(':')[1].to_i, status: 'task.completed', cancelled_at: nil,
-                                                       function_id: synapse.source_function_id).select(:tenant_id, :results).first
+                                                       function_id: synapse[:source_function_id]).select(:tenant_id, :results).first
               return unless parent && parent.results.is_a?(String) && json_load(parent.results) == payload
 
               key = identity(payload: payload, tenant_id: parent.tenant_id)
@@ -57,7 +58,7 @@ module Legion
               # Some pre-1.3.3 writers formatted this exact two-field scope
               # with whitespace. The stored claim already owns the revision.
               earlier = identity(payload: payload, tenant_id: parent.tenant_id, pretty: true)
-              return if earlier != key && Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id, evaluation_key: earlier).any?
+              return if earlier != key && Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse[:id], evaluation_key: earlier).any?
 
               key
             rescue Legion::JSON::ParseError => e
