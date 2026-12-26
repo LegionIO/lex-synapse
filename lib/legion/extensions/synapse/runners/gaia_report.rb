@@ -1,14 +1,18 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+
 require 'legion/extensions/synapse/data'
 require 'legion/extensions/synapse/helpers/confidence'
 require 'legion/extensions/synapse/helpers/reporting_tools'
+require 'legion/extensions/synapse/helpers/workflow_review'
 
 module Legion
   module Extensions
     module Synapse
       module Runners
         module GaiaReport
+          include Legion::Logging::Helper
           include Legion::Settings::Helper
           extend Legion::Extensions::Synapse::Helpers::ReportingTools
 
@@ -25,14 +29,32 @@ module Legion
                                   avg_confidence: { type: :number }, emergent_candidates: { type: :integer }, health_score: { type: :number },
                                   blast_distribution: { type: :object } }
             definition :gaia_reflection,
-                       desc: 'Summarize routing health and group recent mutation counts by type and trigger.',
+                       desc: 'Inspect shared workflow outcomes, unresolved deliveries and pending route reviews from the last hour.',
                        remote_invocable: true, mcp_exposed: true, idempotent: true,
                        inputs: {},
                        outputs: { success: { type: :boolean }, summary: { type: :object }, mutations_1h: { type: :integer },
-                                  mutation_types: { type: :object }, mutation_triggers: { type: :object } }
+                                  mutation_types: { type: :object }, mutation_triggers: { type: :object },
+                                  workflow_outcomes_1h: { type: :array }, pending_reviews: { type: :array } }
+            definition :review_workflow,
+                       desc: 'Check a registered workflow for repeated technical failures and verified recoveries.',
+                       remote_invocable: true, mcp_exposed: false, idempotent: true,
+                       inputs: { status: { type: :string, required: true }, task_id: { type: :integer, required: true },
+                                 parent_id: { type: :integer, required: true }, master_id: { type: :integer, required: false },
+                                 tenant_id: { type: :string, required: false } },
+                       outputs: { success: { type: :boolean }, measured: { type: :boolean, required: false },
+                                  checks: { type: :array, required: false }, recoveries: { type: :array, required: false },
+                                  through_signal_id: { type: :integer, required: false },
+                                  status: { type: :string, required: false }, reason: { type: :string, required: false } }
+          end
+
+          def review_workflow(status:, task_id:, parent_id:, master_id: nil, **context)
+            Legion::Extensions::Synapse::Helpers::WorkflowReview.new.review(
+              status: status, task_id: task_id, parent_id: parent_id, master_id: master_id, **context.slice(:tenant_id)
+            )
           end
 
           def gaia_summary(**)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             synapses = Legion::Data::Model::Synapse::Synapse.all
             active = synapses.select { |s| s.status == 'active' }
             dampened = synapses.select { |s| s.status == 'dampened' }
@@ -40,9 +62,10 @@ module Legion
 
             pain_threshold = settings[:confidence][:elevated_pain_threshold]
             Legion::Extensions::Synapse::Helpers::Confidence.validate_score!(name: :elevated_pain_threshold, value: pain_threshold)
+            log.debug { "gaia_summary synapses=#{synapses.size} pain_threshold=#{pain_threshold}" }
             elevated_pain = active.select { |s| s.confidence < pain_threshold }
 
-            {
+            summary = {
               success:             true,
               total_synapses:      synapses.size,
               active_count:        active.size,
@@ -54,24 +77,67 @@ module Legion
               health_score:        compute_health_score(active, dampened, elevated_pain),
               blast_distribution:  blast_distribution(synapses)
             }
+            elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
+            log.info("gaia_summary active=#{active.size} dampened=#{dampened.size} observing=#{observing.size} " \
+                     "elevated_pain=#{elevated_pain.size} health=#{summary[:health_score]} duration_ms=#{elapsed}")
+            summary
           end
 
           def gaia_reflection(**)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             summary = gaia_summary
+            cutoff = Time.now - 3600
+            limit = settings[:proposals][:routing_sample_limit]
             recent_mutations = Legion::Data::Model::Synapse::SynapseMutation
-                               .where { created_at >= Time.now - 3600 }
+                               .where { created_at >= cutoff }
                                .all
 
-            {
-              success:           true,
-              summary:           summary,
-              mutations_1h:      recent_mutations.size,
-              mutation_types:    recent_mutations.map(&:mutation_type).tally,
-              mutation_triggers: recent_mutations.map(&:trigger).tally
+            reflection = {
+              success:              true,
+              summary:              summary,
+              mutations_1h:         recent_mutations.size,
+              mutation_types:       recent_mutations.map(&:mutation_type).tally,
+              mutation_triggers:    recent_mutations.map(&:trigger).tally,
+              workflow_outcomes_1h: workflow_outcomes(cutoff: cutoff, limit: limit),
+              pending_reviews:      pending_reviews(limit: limit)
             }
+            elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
+            log.info("gaia_reflection mutations_1h=#{recent_mutations.size} duration_ms=#{elapsed}")
+            reflection
           end
 
           private
+
+          def workflow_outcomes(cutoff:, limit:)
+            return [] unless limit.positive?
+
+            model = Legion::Data::Model::Synapse::SynapseSignal
+            start = model.instant(value: cutoff)
+            signals = model.where { created_at >= start }.reverse_order(:id).limit(limit)
+                           .select(:synapse_id, :task_id, :passed_attention, :transform_success,
+                                   :downstream_outcome, :target_runner_class, :target_function)
+            targets = signals.all.group_by { |row| [row.synapse_id, row.target_runner_class, row.target_function] }
+            targets.map do |(id, runner, function), rows|
+              counts = rows.map { |row| outcome_kind(row: row) }.tally
+              { synapse_id: id, runner: runner, function: function, signals: rows.size, outcomes: counts }.compact
+            end
+          end
+
+          def outcome_kind(row:)
+            return row.downstream_outcome.to_sym if row.downstream_outcome
+            return :pending if row.task_id
+            return :unconfirmed if row.transform_success
+
+            row.passed_attention ? :transform_failed : :filtered
+          end
+
+          def pending_reviews(limit:)
+            return [] unless limit.positive?
+
+            Legion::Data::Model::Synapse::SynapseProposal.where(status: 'pending', challenge_state: %w[review_only challenged deferred])
+                                                         .reverse_order(:id).limit(limit)
+                                                         .select(:id, :synapse_id, :proposal_type, :trigger, :challenge_state).map(&:values)
+          end
 
           def avg_confidence(synapses)
             return 0.0 if synapses.empty?

@@ -11,10 +11,11 @@ module Legion
 
           class << self
             def spike?(current_throughput, baseline_throughput, duration_seconds: 0, **)
-              return false if baseline_throughput <= 0
+              elevated?(current: current_throughput, baseline: baseline_throughput) && duration_seconds >= settings[:homeostasis][:spike_duration_seconds]
+            end
 
-              current_throughput > (baseline_throughput * settings[:homeostasis][:spike_multiplier]) &&
-                duration_seconds >= settings[:homeostasis][:spike_duration_seconds]
+            def elevated?(current:, baseline:, **)
+              baseline.positive? && current > (baseline * settings[:homeostasis][:spike_multiplier])
             end
 
             def drought?(current_throughput, baseline_throughput, silent_seconds: 0, **)

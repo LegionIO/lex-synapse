@@ -17,6 +17,13 @@ RSpec.describe Legion::Extensions::Synapse::Actor::Decay do
     synapse.delete
   end
 
+  it 'reports missing data separately from a successful idle check' do
+    allow(actor).to receive(:data_connected?).and_return(false)
+    expect(actor.log).to receive(:warn).with('decay skipped reason=no_data')
+    expect(actor.log).not_to receive(:info)
+    expect(actor.action(now: now)).to eq(status: :skipped, reason: :no_data)
+  end
+
   it 'does not decay a synapse that received traffic within the last hour' do
     Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id, created_at: now - 1800)
     expect(actor.action(now: now)).to eq(decayed: 0)

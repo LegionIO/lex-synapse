@@ -1,5 +1,116 @@
 # Changelog
 
+## [0.4.56] - 2026-12-26
+### Fixed
+- Return plain proposal and workflow forecast data across runner and helper boundaries instead of live Sequel records.
+- Require named relationship and workflow lineage inputs, keep review definitions synchronized, and preserve skipped review metadata.
+- Prevent stale recovery and forecast candidates from starving later work, preserve cleared relationship declarations, and keep PostgreSQL mutation/review timestamps on the signal time basis.
+- Remove the dead transform schema key and guard technical canary routing on the task model.
+
+## [0.4.55] - 2026-12-24
+### Fixed
+- Reserve a linked merge for an issue only after recording a forecast. An opening that never received a question can no longer divert the merge from another issue forecast or the next general measurement. Preserve existing grades and reservations when replaying history.
+
+## [0.4.54] - 2026-12-24
+### Fixed
+- Grade a shared future delivery once when late children create overlapping workflow forecasts. The later question owns that result. An earlier question can still use a separate answer that was already known to the later one.
+
+## [0.4.53] - 2026-12-24
+### Fixed
+- Enforce registered Tasker conditions and transformations at every confidence level. A low score no longer drops required arguments or bypasses an explicit condition.
+- Keep a declared rule authoritative when a learned rule conflicts. Retain conflicting proposals for review without applying a mutation or recording a new route version.
+
+## [0.4.52] - 2026-12-24
+### Fixed
+- Preserve the prediction and the verified delivery that graded it in `Client#workflow_reviews`. A correct forecast of failure still identifies a failed task after a later recovery.
+- Exclude tasks and parents that already exist when a new forecast is made. Keep missing, conflicting or withdrawn observations out of the result. Reading older votes leaves stored grades and confidence unchanged.
+
+## [0.4.51] - 2026-12-24
+### Fixed
+- Preserve the observation time of a PostgreSQL signal across workers in different time zones. Use the same instant for review history, reporting and activity windows.
+- Count only complete idle hours through the earlier of application and database time. Keep a future checkpoint intact and defer a checkpoint that would lose its offset during the repeated fall hour. Read the latest signal with each active route in one query.
+
+## [0.4.50] - 2026-12-24
+### Fixed
+- Verify the committed ready-goal report before crediting delivery. Hold missing or inconsistent results without blocking the next recovery. A later matching failure can settle a held review once.
+- Check the original review before attaching a prediction and grade to a workflow finding. Preserve independent recovery evidence if the issuing review is withdrawn or no longer matches.
+
+## [0.4.49] - 2026-12-24
+### Fixed
+- Measure spike duration from the first consecutive elevated sample on each active route and version. A single burst no longer satisfies a positive duration, and sustained rates can qualify beyond one counting window.
+- Count silence across overlapping empty windows against the rate at the first empty sample, so sparse routes can reach their drought threshold while the stored moving average continues to decay.
+
+## [0.4.48] - 2026-12-24
+### Fixed
+- Keep GitHub closure facts and prior grades visible while requiring screened origin at both ends for independent use. An intervening unverified change cannot settle a pending forecast.
+- Withhold confidence updates and workflow challenges for unverified observations. Recheck all members of a GitHub failure or recovery episode before marking it eligible, including older failures outside the displayed citations.
+- Accept an exact legacy pair only while the optional GitHub reader confirms its local receipt. Preserve the original signal, check results and vote across expiry, repeated reads and restart.
+- Stop two pending reference forecasts from claiming the same later delivery when their earlier receipts expire and return in different orders.
+- Recognize the exact older JSON encoding of a GitHub scope when reading historical closures. Preserve the original signal and vote without admitting the same event again or making it eligible for independent use.
+
+## [0.4.47] - 2026-12-24
+### Fixed
+- Allow PostgreSQL signal inserts during issue reviews. Leave questions and grades on a busy route for the next Challenge cycle without recording a partial decision.
+
+## [0.4.46] - 2026-12-24
+### Fixed
+- Respect the active host role and Synapse settings before evaluating a relationship or crediting a task. Reject stale model bindings during a database change and keep an already correlated signal pending until its owner is available.
+
+## [0.4.45] - 2026-12-24
+### Added
+- Record review-only questions about independent issue resolutions on an enrolled GitHub → Eval route. The existing Challenge timer reserves evidence before the next change and grades the result once.
+- Read scoped evidence through `Client#issue_reviews`. Keep historical comparisons separate from predictions about future merges. Reopened issues withdraw the earlier reference.
+- Rotate repositories within the existing proposal budget. Use a bounded scan of 512 recent deliveries by default, retain intake order for grading and show the most recent source changes first.
+
+### Fixed
+- Continue reviewing distinct open issues after a burst of deliveries. Keep only the latest revision of each issue and exclude merges observed before the question.
+
+## [0.4.44] - 2026-12-24
+### Added
+- Measure the explicitly enrolled GitHub change evaluation route through Tasker. Keep one decision per tenant, repository and source revision across polls and restarts.
+- Keep the target and evaluation rule fixed. Match each result against the committed source, dispatched arguments and required checks. Open issues and unverified deliveries earn no credit or penalty.
+- Include `repository` on technical workflow findings. Only a later independently evaluated change in the same repository can grade a prediction or close a streak. Ordinary workflows retain their existing rules.
+
+## [0.4.43] - 2026-12-23
+### Added
+- Inspect one installed relationship with `Client#relationship_status` and opt it in with `Client#enroll_relationship`. Both verify the active catalog and existing route. Repeated enrollment preserves confidence, history and operator decisions.
+- Accept a verified Executive ready task through Tasker at `GaiaReport#review_workflow`. This job stays out of MCP. The result cites repeated delivery failures and the first confirmed recovery on each affected route.
+- Read completed, validated reports with `Client#workflow_reviews`. The Challenge timer saves one review-only prediction per failure streak and grades it once from the next independent delivery. These predictions cannot modify a route.
+- Request `include_reviews: true` to distinguish an idle completed review from a missing job. Return bounded task IDs, counts and the recorded challenge verdict for findings.
+- Configure review sampling, recency, failure thresholds, finding limits and citation limits under `extensions.synapse.workflow_review`. Enabling the feature still requires explicit installation of the review relationship.
+
+### Fixed
+- Preserve exact confidence thresholds when applying decimal adjustments. Two 0.05 penalties from 0.70 keep the transform enabled at 0.60.
+- Exclude stale route versions, cancelled deliveries and review tasks from technical evidence. Recheck the committed parent receipt before dispatch, measurement and reuse.
+- Decline enrolled evaluations when Tasker reports a parent tenant mismatch. This prevents both stray signals and reuse of an existing decision for the wrong tenant.
+- Honor a disabled Synapse extension on already loaded clients before admitting, measuring, reading or grading workflow reviews.
+- Keep delayed checks from an earlier activation or disabled period from starting a review after re-enabling. Preserve previously completed reviews and grades across restarts.
+- Retain the last observed signal ID when deliveries arrive while a review waits in the queue. A later success closes the current check without removing the verified earlier run from history.
+- Require `legion-data` 1.6.25 or newer for the relationship engine column added by migration 071.
+
+## [0.4.42] - 2026-12-23
+### Added
+- Enroll selected active relationships from `extensions.synapse.crystallize.relationship_ids`. The default is empty. The existing helper also accepts named Data relationships and legacy hashes.
+- Migration 013 adds nullable evaluation keys and decision receipts to signals. Tasker can reuse each accepted or declined result after a retry or restart. A unique index separates result positions and preserves all existing unkeyed history.
+- Reconcile missed destination events from matching terminal task rows during Crystallize. `crystallize.outcome_recovery_limit` defaults to 50. Zero disables this check.
+- Include bounded workflow outcomes and pending reviews in `gaia_reflection`. Record a review request when downstream delivery degrades even though transformation succeeds.
+- Emit a purple `gaia_llm_call` log entry before each explicit LLM transform, reactive proposal or model review request. Include operation names and input sizes without prompt or payload contents.
+- Trace routing decisions, confidence updates, actor schedules and verified human feedback with native Legion Logging.
+- Report evaluation and downstream task outcomes separately, including elapsed times. Distinguish deferred reviews, applied proposals and confirmed Apollo publications.
+- Warn when a required client is unavailable, a signal cannot be correlated or a review expires. Preserve the active logging context and existing return values.
+
+### Fixed
+- Read Tasker trigger and action IDs, conditions on `results`, the original `function_args`, the selected engine and the registered function signature. Preserve pass-through business arguments.
+- Award confidence for a keyed Tasker decision only when its destination completes. A retry cannot duplicate the signal, outcome or reward. Unkeyed callers keep the existing scoring contract.
+- Record skipped, cancelled, expired and blocked tasks separately across live events and restart recovery. They leave confidence, streaks and review grades unchanged. A later confirmed result for the same destination can still count once.
+- Grade reviewers once against fresh outcomes after their change. Exclude pending deliveries and clean filter rejections from failure evidence.
+- Bound proactive proposals across the run. Keep diagnostic suggestions out of automatic application and leave previously applied proposals closed.
+- Preserve operator decisions made while a model review is in progress. Recover interrupted attempts after `challenge.review_timeout_seconds` and ignore replies belonging to superseded attempts.
+- Stop each review's evidence window when another change replaces or reverts its route. A task started during the correct window can still report its final outcome later.
+- Keep GAIA delivery counts separate by synapse, target runner and function. Unassigned evaluations cannot affect a named destination's report.
+- Preserve caller-supplied result and argument fields on the original two-keyword relationship evaluation interface.
+- Check the digest of an accepted pass-through result on replay so a different input cannot inherit the earlier verdict.
+
 ## [0.4.41] - 2026-12-18
 ### Added
 - Configure actor periods, task sampling, route defaults, failure reversion, baseline tracking and dampening under `extensions.synapse`. Changing the decay check period preserves hourly scoring.

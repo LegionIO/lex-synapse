@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+
 require 'legion/extensions/synapse/runners/evaluate'
 require 'legion/extensions/synapse/runners/pain'
 require 'legion/extensions/synapse/runners/crystallize'
@@ -15,11 +17,13 @@ require 'legion/extensions/synapse/runners/blast_radius'
 require 'legion/extensions/synapse/runners/challenge'
 require 'legion/extensions/synapse/data'
 require 'legion/extensions/synapse/helpers/proposals'
+require 'legion/extensions/synapse/helpers/issue_reviews'
 
 module Legion
   module Extensions
     module Synapse
       class Client
+        include Legion::Logging::Helper
         include Legion::Extensions::Synapse::Runners::Evaluate
         include Legion::Extensions::Synapse::Runners::Pain
         include Legion::Extensions::Synapse::Runners::Crystallize
@@ -57,9 +61,29 @@ module Legion
           super
         end
 
+        def relationship_status(relationship_id:, include_disabled: false, **)
+          Legion::Extensions::Synapse::Helpers::RelationshipWrapper.status(relationship_id: relationship_id, include_disabled: include_disabled)
+        end
+
+        def enroll_relationship(relationship_id:, **)
+          Legion::Extensions::Synapse::Helpers::RelationshipWrapper.enroll(relationship_id: relationship_id)
+        end
+
+        def issue_reviews(tenant_id: nil, since: nil, limit: nil, **)
+          Legion::Extensions::Synapse::Helpers::IssueReviews.new.read(tenant_id: tenant_id, since: since, limit: limit)
+        end
+
+        def workflow_reviews(tenant_id: nil, limit: nil, since: nil, include_reviews: false, **)
+          Legion::Extensions::Synapse::Helpers::WorkflowReview.new.history(
+            tenant_id: tenant_id, limit: limit, since: since, include_reviews: include_reviews
+          )
+        end
+
         def create(source_function_id:, target_function_id:, attention: nil, transform: nil,
                    routing_strategy: settings[:routing_strategy], origin: 'explicit', relationship_id: nil, **)
-          Legion::Data::Model::Synapse::Synapse.create(
+          started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
+          log.debug { "create synapse source=#{source_function_id} target=#{target_function_id} origin=#{origin}" }
+          synapse = Legion::Data::Model::Synapse::Synapse.create(
             source_function_id: source_function_id,
             target_function_id: target_function_id,
             attention:          attention,
@@ -70,21 +94,44 @@ module Legion
             confidence:         Legion::Extensions::Synapse::Helpers::Confidence.starting_score(origin: origin),
             status:             origin == 'emergent' ? 'observing' : 'active'
           )
+          elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
+          log.info("create synapse_id=#{synapse.id} status=#{synapse.status} strategy=#{routing_strategy} duration_ms=#{elapsed}")
+          synapse
         end
 
         def proposals(synapse_id:, status: nil, **)
           proposals = Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: synapse_id)
           proposals = proposals.where(status: status) if status
-          proposals.order(Sequel.desc(:id)).all
+          rows = proposals.order(Sequel.desc(:id)).all
+          log.debug { "proposals synapse_id=#{synapse_id} status=#{status} count=#{rows.size}" }
+          rows
         end
 
         def review_proposal(proposal_id:, status:, **)
-          return { success: false, error: "invalid status: #{status}" } unless Legion::Extensions::Synapse::Helpers::Proposals::VALID_STATUSES.include?(status)
+          started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
+          unless Legion::Extensions::Synapse::Helpers::Proposals::VALID_STATUSES.include?(status)
+            log.warn("review_proposal rejected proposal_id=#{proposal_id} invalid status=#{status}")
+            return { success: false, error: "invalid status: #{status}" }
+          end
 
           proposal = Legion::Data::Model::Synapse::SynapseProposal[proposal_id]
-          return { success: false, error: 'proposal not found' } unless proposal
+          unless proposal
+            log.warn("review_proposal rejected proposal_id=#{proposal_id} reason=not_found")
+            return { success: false, error: 'proposal not found' }
+          end
 
-          proposal.update(status: status, reviewed_at: Time.now)
+          if proposal.challenge_state == 'review_only' && %w[auto_accepted applied].include?(status)
+            return { success: false, error: 'proposal requires a concrete change' }
+          end
+
+          fields = { status: status, reviewed_at: Legion::Data::Model::Synapse::SynapseProposal.instant(value: Time.now) }
+          fields[:next_review_at] = nil
+          fields[:challenge_state] = nil if proposal.challenge_state == 'challenging'
+          changed = Legion::Data::Model::Synapse::SynapseProposal.where(id: proposal_id).exclude(status: 'applied').update(fields)
+          return { success: false, error: 'proposal already applied' } if changed.zero?
+
+          elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
+          log.info("review_proposal proposal_id=#{proposal_id} status=#{status} duration_ms=#{elapsed}")
           { success: true, proposal_id: proposal_id, status: status }
         end
 
@@ -97,16 +144,20 @@ module Legion
         end
 
         def challenges(proposal_id:, **)
-          Legion::Data::Model::Synapse::SynapseChallenge.where(proposal_id: proposal_id).order(Sequel.desc(:id)).all
+          rows = Legion::Data::Model::Synapse::SynapseChallenge.where(proposal_id: proposal_id).order(Sequel.desc(:id)).all
+          log.debug { "challenges proposal_id=#{proposal_id} count=#{rows.size}" }
+          rows
         end
 
         def challenger_stats(**)
           resolved = Legion::Data::Model::Synapse::SynapseChallenge.exclude(outcome: nil)
-          {
+          stats = {
             total:   resolved.count,
             correct: resolved.where(outcome: 'correct').count,
             by_type: resolved.group_and_count(:challenger_type).to_h { |r| [r[:challenger_type], r[:count]] }
           }
+          log.debug { "challenger_stats total=#{stats[:total]} correct=#{stats[:correct]}" }
+          stats
         end
       end
     end

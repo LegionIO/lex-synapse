@@ -215,7 +215,7 @@ RSpec.describe 'Synapse Actors' do
           expect(synapse.reload.baseline_throughput).to eq(90.0)
         end
 
-        it 'still detects a real spike after a baseline has been established' do
+        it 'updates the baseline without treating one high reading as sustained traffic' do
           10.times do
             Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id)
           end
@@ -223,8 +223,81 @@ RSpec.describe 'Synapse Actors' do
           30.times do
             Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id)
           end
-          expect(actor.action).to eq(spikes: 1, droughts: 0, updated: 1)
+          expect(actor.action).to eq(spikes: 0, droughts: 0, updated: 1)
           expect(synapse.reload.baseline_throughput).to eq(13.0)
+        end
+      end
+
+      context 'with a measured throughput baseline' do
+        let!(:link) { Legion::Data::Model::Synapse::Synapse.create(status: 'active', baseline_throughput: 1.0) }
+        let(:origin) { Time.now.floor }
+
+        before { allow(Process).to receive(:clock_gettime).and_call_original }
+
+        def sample(at:, count: 0, metric: :spikes, **)
+          now = origin + at
+          allow(Time).to receive(:now).and_return(now)
+          allow(Process).to receive(:clock_gettime).with(Process::CLOCK_MONOTONIC, :float_millisecond).and_return(at * 1000.0)
+          count.times { Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: link.id, created_at: now) }
+          actor.action.fetch(metric)
+        end
+
+        it 'requires elapsed time across elevated samples even when windows overlap' do
+          expect(sample(at: 0, count: 10)).to eq(0)
+          expect(sample(at: 30, count: 10)).to eq(0)
+          expect(sample(at: 60, count: 10)).to eq(1)
+        end
+
+        it 'drops a brief burst when the rolling window returns to normal' do
+          expect(sample(at: 0, count: 10)).to eq(0)
+          expect(sample(at: 30)).to eq(0)
+          expect(sample(at: 60)).to eq(0)
+          expect(sample(at: 90, count: 20)).to eq(0)
+        end
+
+        it 'loses continuity after a missed interval or a route revision' do
+          expect(sample(at: 0, count: 10)).to eq(0)
+          expect(sample(at: 60, count: 10)).to eq(0)
+          expect(sample(at: 90, count: 10)).to eq(0)
+          link.update(version: link.version + 1)
+          expect(sample(at: 120, count: 10)).to eq(0)
+        end
+
+        it 'tracks a duration longer than a single counting window' do
+          Legion::Settings.with_overlay(extensions: { synapse: { homeostasis: { spike_duration_seconds: 90, baseline_alpha: 0 } } }) do
+            expect([0, 30, 60, 90].map { |at| sample(at: at, count: 8) }).to eq([0, 0, 0, 1])
+          end
+        end
+
+        it 'clears elevated samples when Data becomes unavailable' do
+          expect(sample(at: 0, count: 10)).to eq(0)
+          expect(sample(at: 30, count: 10)).to eq(0)
+          Legion::Settings.with_overlay(data: { connected: false }) do
+            expect(actor.action).to eq(status: :skipped, reason: :no_data)
+          end
+          expect(sample(at: 60, count: 10)).to eq(0)
+        end
+
+        it 'uses the first empty window and elapsed silence without counting overlapping seconds twice' do
+          expect(0.step(510, 30).map { |at| sample(at: at, metric: :droughts) }).to all(eq(0))
+          expect(sample(at: 540, metric: :droughts)).to eq(1)
+          expect(link.refresh.baseline_throughput).to be_within(0.000001).of(0.9**19)
+        end
+
+        it 'restarts the silence measurement on new traffic' do
+          Legion::Settings.with_overlay(extensions: { synapse: { homeostasis: { drought_multiplier: 2, baseline_alpha: 0 } } }) do
+            readings = [0, 30, 60, 90, 120, 150, 180].map do |at|
+              sample(at: at, count: at == 60 ? 1 : 0, metric: :droughts)
+            end
+            expect(readings).to eq([0, 0, 0, 0, 0, 0, 1])
+          end
+        end
+
+        it 'cannot infer silence in the gaps between disjoint sampling windows' do
+          policy = { window_seconds: 30, interval_seconds: 45, drought_multiplier: 1, baseline_alpha: 0 }
+          Legion::Settings.with_overlay(extensions: { synapse: { homeostasis: policy } }) do
+            expect([0, 45, 90].map { |at| sample(at: at, metric: :droughts) }).to eq([0, 0, 0])
+          end
         end
       end
 

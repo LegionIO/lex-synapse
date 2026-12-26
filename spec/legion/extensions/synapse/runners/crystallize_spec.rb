@@ -11,6 +11,114 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Crystallize do
     Legion::Data::Model::Synapse::Synapse.where(origin: 'emergent').delete
   end
 
+  describe 'explicit relationship enrollment' do
+    let(:ids) { [11, 11, 12, 13, 14] }
+
+    around do |example|
+      Legion::Settings.with_overlay(extensions: { synapse: { crystallize: { relationship_ids: ids } } }) { example.run }
+    end
+
+    before do
+      DB.create_table(:extensions) do
+        primary_key :id
+        TrueClass :active, default: true
+        String :name
+      end
+      DB.create_table(:runners) do
+        primary_key :id
+        TrueClass :active, default: true
+        Integer :extension_id
+        String :namespace
+      end
+      DB.create_table(:functions) do
+        primary_key :id
+        TrueClass :active, default: true
+        TrueClass :remote_invocable, default: true
+        Integer :runner_id, default: 1
+        String :name
+      end
+      DB.create_table(:synapse_test_relationships) do
+        primary_key :id
+        TrueClass :active, default: true
+        Integer :trigger_id
+        Integer :action_id
+        String :transformation
+        String :engine
+      end
+      stub_const('Legion::Data::Model::Relationship', Class.new(Sequel::Model) { set_dataset :synapse_test_relationships })
+      stub_const('Legion::Data::Model::Extension', Class.new(Sequel::Model) { set_dataset :extensions })
+      stub_const('Legion::Data::Model::Runner', Class.new(Sequel::Model) { set_dataset :runners })
+      stub_const('Legion::Data::Model::Function', Class.new(Sequel::Model) { set_dataset :functions })
+      Legion::Data::Model::Extension.insert(id: 1, name: 'example')
+      Legion::Data::Model::Runner.insert(id: 1, namespace: 'Example::Runners::Jobs', extension_id: 1)
+      Legion::Data::Model::Function.insert(id: 1)
+      Legion::Data::Model::Function.insert(id: 2)
+      Legion::Data::Model::Function.insert(id: 3, remote_invocable: false)
+      Legion::Data::Model::Relationship.insert(id: 11, trigger_id: 1, action_id: 2, transformation: '$.results', engine: 'jsonpath')
+      Legion::Data::Model::Relationship.insert(id: 12, trigger_id: 1, action_id: 2, active: false)
+      Legion::Data::Model::Relationship.insert(id: 13, trigger_id: 1, action_id: 3)
+      Legion::Data::Model::Relationship.insert(id: 15, trigger_id: 1, action_id: 2)
+    end
+
+    after do
+      Legion::Data::Model::Synapse::Synapse.where(relationship_id: 11).delete
+      DB.drop_table(:synapse_test_relationships, :functions, :runners, :extensions)
+    end
+
+    it 'opts in only configured live relationships and keeps learned state across cycles' do
+      result = crystallizer.crystallize
+      expect(result[:count]).to eq(1)
+      route = Legion::Data::Model::Synapse::Synapse[result[:created].first.fetch(:id)]
+      expect(route.values).to include(relationship_id: 11, origin: 'explicit', source_function_id: 1, target_function_id: 2)
+      expect(Legion::JSON.load(route.transform)).to include(engine: 'jsonpath', template: '$.results')
+      route.update(confidence: 0.9, status: 'dampened')
+      expect(crystallizer.crystallize[:count]).to eq(0)
+      expect(route.refresh.values).to include(confidence: 0.9, status: 'dampened')
+    end
+
+    it 'does not alter routing for a supplied sample' do
+      expect(crystallizer.crystallize(signal_pairs: [])[:count]).to eq(0)
+    end
+
+    it 'checks the selected relationship without writing and enrolls it once even after a restart' do
+      expect(crystallizer.relationship_status(relationship_id: 11)).to include(success: true, enrolled: false, synapse_id: nil)
+      created = crystallizer.enroll_relationship(relationship_id: 11)
+      expect(created).to include(created: true, enrolled: true, source_function_id: 1, target_function_id: 2)
+      route = Legion::Data::Model::Synapse::Synapse[created[:synapse_id]]
+      route.update(confidence: 0.86)
+      fresh = Legion::Extensions::Synapse::Client.new
+      expect(fresh.enroll_relationship(relationship_id: 11)).to include(created: false, synapse_id: route.id)
+      expect(route.refresh.confidence).to eq(0.86)
+      expect(fresh.relationship_status(relationship_id: 15)).to include(enrolled: false)
+      Legion::Data::Model::Relationship[11].update(active: false)
+      expect(fresh.enroll_relationship(relationship_id: 11)).to include(success: false, reason: :disabled)
+      expect(fresh.relationship_status(relationship_id: 11, include_disabled: true)).to include(success: true, enrolled: true)
+    end
+
+    it 'rejects missing, inactive or local destinations and never changes a conflicting route' do
+      expect(crystallizer.enroll_relationship(relationship_id: '*')).to include(success: false, reason: :invalid_id)
+      expect(crystallizer.enroll_relationship(relationship_id: 14)).to include(success: false, reason: :missing)
+      expect(crystallizer.enroll_relationship(relationship_id: 13)).to include(success: false, reason: :unavailable)
+      Legion::Data::Model::Function[1].update(remote_invocable: false)
+      created = crystallizer.enroll_relationship(relationship_id: 11)
+      expect(created).to include(success: true)
+      route = Legion::Data::Model::Synapse::Synapse[created[:synapse_id]]
+      route.update(status: 'dampened')
+      expect(crystallizer.enroll_relationship(relationship_id: 11)).to include(success: false, reason: :conflicting_route)
+      expect(route.refresh.status).to eq('dampened')
+      Legion::Data::Model::Runner[1].update(active: false)
+      expect(crystallizer.enroll_relationship(relationship_id: 11)).to include(success: false, reason: :unavailable)
+      Legion::Data::Model::Runner[1].update(active: true)
+      Legion::Data::Model::Extension[1].update(active: false)
+      expect(crystallizer.enroll_relationship(relationship_id: 11)).to include(success: false, reason: :unavailable)
+    end
+
+    it 'rejects an invalid selector before creating any relationships' do
+      ids << '*'
+      expect { crystallizer.crystallize }.to raise_error(ArgumentError, /relationship_ids/)
+    end
+  end
+
   describe 'scheduled traffic discovery' do
     before do
       DB.create_table(:tasks) do

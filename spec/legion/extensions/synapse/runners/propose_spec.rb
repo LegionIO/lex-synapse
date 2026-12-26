@@ -40,7 +40,35 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
   end
 
   describe '#propose_reactive' do
+    it 'asks once about a rejected rule without claiming a transformation failed or applying the answer' do
+      synapse.update(transform: '{"template":"original"}')
+      expect(transformer_client).to receive(:transform).with(hash_including(engine: :llm, transformation: include('declined'))).once
+                                                       .and_return(success: true, result: { question: 'Did the source change?' })
+      2.times do
+        proposer.propose_reactive(synapse: synapse, payload: {}, signal_id: signal.id, attention_result: { passed: false },
+                                  transform_result: { success: false }, transformer_client: transformer_client)
+      end
+      review = proposer.proposals(synapse_id: synapse.id).fetch(0)
+      expect(review).to have_attributes(proposal_type: 'attention_mutation', challenge_state: 'review_only')
+      expect(proposer.pending_challenges).to be_empty
+      expect(proposer.review_proposal(proposal_id: review.id, status: 'approved')).to include(success: true)
+      expect(proposer.apply_proposal(proposal_id: review.id)).to include(success: false, error: 'proposal requires a concrete change')
+      expect(synapse.refresh.transform).to eq('{"template":"original"}')
+    end
+
     context 'when synapse has no transform template' do
+      it 'announces one template request before calling the injected transformer' do
+        expect(proposer.log).to receive(:unknown).with(
+          /\Aaction=gaia_llm_call source=lex-synapse operation=propose_llm_transform api=transform input_bytes=\d+ synapse_id=#{synapse.id}\z/
+        ).once.ordered
+        expect(transformer_client).to receive(:transform).with(hash_including(engine: :llm)).once.ordered.and_return(success: true, result: {})
+
+        proposer.propose_reactive(
+          synapse: synapse, payload: { foo: 'bar' }, signal_id: signal.id,
+          attention_result: { passed: true }, transform_result: { success: true }, transformer_client: transformer_client
+        )
+      end
+
       it 'creates an llm_transform proposal' do
         expect do
           proposer.propose_reactive(
@@ -96,6 +124,9 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
       before { synapse.update(transform: '{"template":"bad","engine":"erb"}') }
 
       it 'creates a transform_mutation proposal' do
+        expect(proposer.log).to receive(:unknown).with(
+          /\Aaction=gaia_llm_call source=lex-synapse operation=propose_transform_fix api=transform input_bytes=\d+ synapse_id=#{synapse.id}\z/
+        ).once
         proposer.propose_reactive(
           synapse: synapse, payload: { foo: 'bar' }, signal_id: signal.id,
           attention_result: { passed: true },
@@ -120,6 +151,9 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
 
       it 'separates the failure trigger from the count shared with a reviewer' do
         synapse.update(transform: '{"template":"existing"}')
+        expect(proposer.log).to receive(:unknown).with(
+          /\Aaction=gaia_llm_call source=lex-synapse operation=propose_attention_adjustment api=transform input_bytes=\d+ synapse_id=#{synapse.id}\z/
+        ).once
         propose = lambda do
           proposer.propose_reactive(
             synapse: synapse, payload: {}, signal_id: signal.id,
@@ -132,8 +166,9 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
         expect(propose.call[:proposals]).to be_empty
         proposal_overrides.merge!(pain_correlation_threshold: 2, failure_context_limit: 1)
         proposal = propose.call[:proposals].first
-        expect(proposal.proposal_type).to eq('attention_mutation')
-        expect(Legion::JSON.load(proposal.inputs)[:recent_failures]).to eq(1)
+        expect(proposal).to be_a(Hash)
+        expect(proposal).to include(proposal_type: 'attention_mutation', challenge_state: 'review_only')
+        expect(Legion::JSON.load(proposal[:inputs])[:recent_failures]).to eq(1)
         expect(transformer_client).to have_received(:transform).once
       end
 
@@ -156,6 +191,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
       end
 
       it 'creates no proposals' do
+        expect(proposer.log).not_to receive(:unknown)
         expect do
           proposer.propose_reactive(
             synapse: synapse, payload: {}, signal_id: signal.id,
@@ -168,6 +204,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
 
     context 'when transformer_client is nil' do
       it 'skips LLM proposals gracefully' do
+        expect(proposer.log).not_to receive(:unknown)
         result = proposer.propose_reactive(
           synapse: synapse, payload: {}, signal_id: signal.id,
           attention_result: { passed: true }, transform_result: { success: true, result: {} },
@@ -179,6 +216,33 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
   end
 
   describe '#propose_proactive' do
+    it 'does not grade a clean filter rejection as a failed transformation' do
+      synapse.update(transform: '{"template":"original"}')
+      12.times do
+        Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id, passed_attention: false, transform_success: false)
+      end
+
+      expect(proposer.propose_proactive[:proposals]).to be_empty
+    end
+
+    it 'asks for route review from completed downstream work and never installs the diagnostic as a strategy' do
+      proposal_overrides.merge!(minimum_sample_size: 3, routing_sample_limit: 3)
+      %w[success failed].each do |result|
+        Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id, passed_attention: true, transform_success: true,
+                                                           downstream_outcome: result)
+      end
+      pending = Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id, passed_attention: true, transform_success: true)
+      expect(proposer.propose_proactive[:proposals]).to be_empty
+      pending.update(downstream_outcome: 'failed')
+      review = proposer.propose_proactive[:proposals].first
+      expect(review).to be_a(Hash)
+      expect(review).to include(proposal_type: 'route_change', challenge_state: 'review_only')
+      expect(Legion::JSON.load(review[:inputs])).to include(completed: 3, failed: 2)
+      expect(proposer.propose_proactive[:proposals]).to be_empty
+      expect(proposer.run_challenge_cycle).to include(applied: 0)
+      expect(synapse.refresh.routing_strategy).to eq('direct')
+    end
+
     context 'with degraded success rate' do
       before do
         synapse.update(confidence: 0.85)
@@ -203,14 +267,14 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
         expect(proposer.propose_proactive[:proposals]).to be_empty
         proposal_overrides[:success_sample_limit] = 3
         proposal = proposer.propose_proactive[:proposals].first
-        expect(Legion::JSON.load(proposal.inputs)).to include(success_rate: 0.0, sample_size: 3)
+        expect(Legion::JSON.load(proposal[:inputs])).to include(success_rate: 0.0, sample_size: 3)
       end
 
       it 'can analyze drift with success sampling disabled' do
         synapse.update(transform: '{"template":"x"}')
         proposal_overrides.merge!(minimum_sample_size: 2, success_sample_limit: 0, drift_sample_limit: 2, routing_sample_limit: 0)
         proposal = proposer.propose_proactive[:proposals].first
-        expect(Legion::JSON.load(proposal.inputs)).to include(drift_rate: 1.0, sample_size: 2)
+        expect(Legion::JSON.load(proposal[:inputs])).to include(drift_rate: 1.0, sample_size: 2)
       end
 
       it 'includes success rate in inputs' do
@@ -222,14 +286,17 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
         expect(inputs[:success_rate]).to be < 0.8
       end
 
-      it 'stores a challengeable proposed output for proactive proposals' do
+      it 'keeps historical diagnostics separate from runnable templates' do
+        synapse.update(transform: '{"template":"original"}')
         proposer.propose_proactive
         proposal = Legion::Data::Model::Synapse::SynapseProposal.where(
           synapse_id: synapse.id, trigger: 'proactive'
         ).first
 
-        expect(proposal.output).not_to be_nil
-        expect(proposal.output).not_to eq('null')
+        expect(Legion::JSON.load(proposal.output)).to include(action: 'review_transform')
+        expect(proposal.challenge_state).to eq('review_only')
+        expect(proposer.run_challenge_cycle).to include(applied: 0)
+        expect(synapse.refresh.transform).to eq('{"template":"original"}')
       end
     end
 
@@ -319,15 +386,18 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
   end
 
   describe 'runtime exception reporting' do
+    let(:request) { { transformer_client: transformer_client, prompt: 'prompt', operation: :propose_llm_transform, synapse_id: synapse.id } }
+
     it 'reports provider failures with operation context' do
       allow(transformer_client).to receive(:transform).and_raise(IOError, 'provider unavailable')
+      expect(proposer.log).to receive(:unknown).with(/operation=propose_llm_transform api=transform input_bytes=6 /).once
       expect(proposer).to receive(:handle_exception).with(instance_of(IOError), level: :warn, operation: :proposal_llm)
-      expect(proposer.send(:call_llm, transformer_client, 'prompt')).to eq(output: nil)
+      expect(proposer.send(:call_llm, **request)).to eq(output: nil)
     end
 
     it 'propagates programming errors' do
       allow(transformer_client).to receive(:transform).and_raise(NoMethodError, 'invalid call')
-      expect { proposer.send(:call_llm, transformer_client, 'prompt') }.to raise_error(NoMethodError)
+      expect { proposer.send(:call_llm, **request) }.to raise_error(NoMethodError)
     end
   end
 
@@ -381,6 +451,14 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Propose do
     end
 
     it 'uses persisted keyword signatures when no rich schema is registered' do
+      expect(proposer.send(:lookup_target_schema, synapse)).to eq(
+        type: 'object', properties: { value: {}, label: {} }, required: ['value']
+      )
+    end
+
+    it 'uses the name-to-kind signature emitted by the Lex registry' do
+      args = Legion::JSON.dump({ value: 'keyreq', label: 'key', extras: 'keyrest' })
+      Legion::Data::Model::Function[synapse.target_function_id].update(args: args)
       expect(proposer.send(:lookup_target_schema, synapse)).to eq(
         type: 'object', properties: { value: {}, label: {} }, required: ['value']
       )

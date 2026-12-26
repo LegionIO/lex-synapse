@@ -12,11 +12,10 @@ module Legion
       def self.default_settings(**)
         {
           routing_strategy: 'direct',
-          crystallize:      { interval_seconds: 300, emergence_threshold: 20, traffic_sample_limit: 1000 },
-          pain:             {
-            consecutive_failure_threshold: 3, dampening_window_seconds: 300,
-            minimum_baseline_signals: 5, dampening_multiplier: 2.0
-          },
+          crystallize:      { interval_seconds: 300, emergence_threshold: 20, traffic_sample_limit: 1000, outcome_recovery_limit: 50, relationship_ids: [] },
+          workflow_review:  { enabled: true, issue_references: true, issue_scan_limit: 512, history_limit: 256,
+                              window_seconds: 604_800, min_failures: 2, max_checks: 5, citation_limit: 4 },
+          pain:             { consecutive_failure_threshold: 3, dampening_window_seconds: 300, minimum_baseline_signals: 5, dampening_multiplier: 2.0 },
           homeostasis:      {
             interval_seconds: 30, window_seconds: 60, baseline_alpha: 0.1,
             spike_multiplier: 3.0, spike_duration_seconds: 60, drought_multiplier: 10.0
@@ -56,7 +55,7 @@ module Legion
             outcome_observation_window: 50, outcome_success_threshold: 0.7, challenger_history_limit: 20,
             auto_accept_threshold: 0.85, auto_reject_threshold: 0.15,
             llm_engine_options: { temperature: 0.2, max_tokens: 512 }, reasoning_limit: 200,
-            review_max_attempts: 3, review_retry_seconds: 300, review_max_retry_seconds: 3600,
+            review_max_attempts: 3, review_retry_seconds: 300, review_max_retry_seconds: 3600, review_timeout_seconds: 300,
             challenger_starting_confidence: 0.5, challenger_correct_adjustment: 0.05, challenger_incorrect_adjustment: -0.08
           }
         }

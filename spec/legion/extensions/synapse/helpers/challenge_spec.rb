@@ -10,7 +10,7 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::Challenge do
     end
 
     it 'defines VALID_CHALLENGER_TYPES' do
-      expect(described_class::VALID_CHALLENGER_TYPES).to contain_exactly('conflict', 'llm')
+      expect(described_class::VALID_CHALLENGER_TYPES).to contain_exactly('conflict', 'llm', 'workflow', 'issue_reference')
     end
 
     it 'defines VALID_OUTCOMES' do

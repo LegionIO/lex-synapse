@@ -16,23 +16,43 @@ module Legion
 
           def retrieve_and_seed(knowledge_entries: nil, apollo_client: nil, query: settings[:knowledge][:query],
                                 limit: settings[:knowledge][:retrieval_limit], **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             threshold = settings[:knowledge][:seed_confidence_threshold]
             raise ArgumentError, 'invalid extensions.synapse.knowledge.seed_confidence_threshold' unless (0.0..1.0).cover?(threshold)
 
+            log.debug { "retrieve_and_seed source=#{knowledge_entries.nil? ? :apollo : :supplied} threshold=#{threshold} limit=#{limit}" }
             if knowledge_entries.nil?
               raise ArgumentError, 'retrieval limit must be a nonnegative integer' unless limit.is_a?(Integer) && !limit.negative?
-              return { success: true, seeded: [], count: 0 } if limit.zero?
+
+              if limit.zero?
+                log.debug('retrieve_and_seed skipped reason=zero_limit')
+                return { success: true, seeded: [], count: 0 }
+              end
 
               provider = knowledge_provider(client: apollo_client)
-              return { success: false, error: 'Apollo unavailable', seeded: [], count: 0 } unless provider
+              unless provider
+                log.warn('retrieve_and_seed skipped reason=apollo_unavailable')
+                return { success: false, error: 'Apollo unavailable', seeded: [], count: 0 }
+              end
 
               response = fetch_patterns(provider: provider, query: query, limit: limit, min_confidence: threshold)
               unless response[:success] == true && response[:entries].is_a?(Array)
+                log.warn("retrieve_and_seed incomplete reason=#{response[:error] || :invalid_entries}")
                 return { success: false, error: response[:error] || 'retrieval not complete', seeded: [], count: 0 }
               end
 
               knowledge_entries = response[:entries]
             end
+            seeded = seed_patterns(knowledge_entries: knowledge_entries, threshold: threshold)
+
+            elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
+            log.info("retrieve_and_seed seeded=#{seeded.size} duration_ms=#{elapsed}")
+            { success: true, seeded: seeded, count: seeded.size }
+          end
+
+          private
+
+          def seed_patterns(knowledge_entries:, threshold:)
             seeded = []
 
             knowledge_entries.each do |entry|
@@ -52,11 +72,8 @@ module Legion
               )
               seeded << { id: synapse.id, source: pattern[:source_function_id], target: pattern[:target_function_id] }
             end
-
-            { success: true, seeded: seeded, count: seeded.size }
+            seeded
           end
-
-          private
 
           def eligible_pattern(entry:, threshold:)
             return unless entry[:confidence] && entry[:confidence] >= threshold
