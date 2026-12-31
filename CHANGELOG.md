@@ -3,6 +3,7 @@
 ## [0.4.57] - 2026-12-31
 ### Fixed
 - Bound each workflow forecast scan to its initial signal ID boundary. Concurrent arrivals remain eligible for the next pass without extending the current scan.
+- Compile the SQLite test dependency from source only on preview Ruby 4.1 to avoid an incompatible precompiled extension ABI.
 
 ## [0.4.56] - 2026-12-26
 ### Fixed
