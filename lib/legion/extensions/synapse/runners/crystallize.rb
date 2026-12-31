@@ -26,7 +26,7 @@ module Legion
               next if pair[:count] < threshold
               next if synapse_exists?(pair[:source_function_id], pair[:target_function_id])
 
-              synapse = Legion::Data::Model::Synapse::Synapse.create(
+              synapse = Legion::Extensions::Synapse::Data::Model::Synapse.create(
                 source_function_id: pair[:source_function_id],
                 target_function_id: pair[:target_function_id],
                 routing_strategy:   settings[:routing_strategy],
@@ -67,7 +67,7 @@ module Legion
             end
             return [] if ids.empty?
 
-            pending = ids.uniq - Legion::Data::Model::Synapse::Synapse.where(relationship_id: ids).select_map(:relationship_id)
+            pending = ids.uniq - Legion::Extensions::Synapse::Data::Model::Synapse.where(relationship_id: ids).select_map(:relationship_id)
             return [] if pending.empty?
 
             pending.filter_map do |id|
@@ -105,7 +105,7 @@ module Legion
           end
 
           def synapse_exists?(source_id, target_id)
-            Legion::Data::Model::Synapse::Synapse.where(
+            Legion::Extensions::Synapse::Data::Model::Synapse.where(
               source_function_id: source_id,
               target_function_id: target_id
             ).any?

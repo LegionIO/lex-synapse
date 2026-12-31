@@ -13,13 +13,13 @@ RSpec.describe Legion::Extensions::Synapse, 'routing settings' do
   let(:client) { Legion::Extensions::Synapse::Client.new }
   let(:synapse) { client.create(source_function_id: 4, target_function_id: 7) }
   let(:proposal) do
-    Legion::Data::Model::Synapse::SynapseProposal.create(
+    Legion::Extensions::Synapse::Data::Model::SynapseProposal.create(
       synapse_id: synapse.id, proposal_type: 'transform_mutation', trigger: 'proactive', status: 'pending', output: '{}'
     )
   end
 
   around do |example|
-    Legion::Data::Model::Synapse::Synapse.db.transaction(rollback: :always) { example.run }
+    Legion::Extensions::Synapse::Data::Model::Synapse.db.transaction(rollback: :always) { example.run }
   end
 
   it 'reads the individual actor periods without changing the hourly decay unit' do
@@ -54,7 +54,7 @@ RSpec.describe Legion::Extensions::Synapse, 'routing settings' do
       expect(client.crystallize(signal_pairs: [{ source_function_id: 8, target_function_id: 9, count: 2 }])[:count]).to eq(1)
       entry = { content_type: 'synapse_pattern', confidence: 0.8, content: { source_function_id: 10, target_function_id: 11 } }
       expect(client.retrieve_and_seed(knowledge_entries: [entry])[:count]).to eq(1)
-      expect(Legion::Data::Model::Synapse::Synapse.where(origin: %w[emergent seeded]).select_map(:routing_strategy)).to eq(%w[weighted weighted])
+      expect(Legion::Extensions::Synapse::Data::Model::Synapse.where(origin: %w[emergent seeded]).select_map(:routing_strategy)).to eq(%w[weighted weighted])
       expect(client.create(source_function_id: 13, target_function_id: 14, routing_strategy: 'direct').routing_strategy).to eq('direct')
     end
     expect(client.create(source_function_id: 15, target_function_id: 16).routing_strategy).to eq('direct')
@@ -71,7 +71,7 @@ RSpec.describe Legion::Extensions::Synapse, 'routing settings' do
 
   it 'converts the baseline to the configured window and ignores old failures' do
     synapse.update(baseline_throughput: 2.0)
-    Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id, downstream_outcome: 'failed', created_at: Time.now - 90)
+    Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(synapse_id: synapse.id, downstream_outcome: 'failed', created_at: Time.now - 90)
     pain = { consecutive_failure_threshold: 0, dampening_window_seconds: 30, minimum_baseline_signals: 0, dampening_multiplier: 1.0 }
     Legion::Settings.with_overlay(extensions: { synapse: { pain: pain } }) do
       expect(client.handle_pain(synapse_id: synapse.id)).not_to have_key(:dampened)
@@ -85,8 +85,8 @@ RSpec.describe Legion::Extensions::Synapse, 'routing settings' do
     synapse.update(baseline_throughput: 1.0)
     quiet = client.create(source_function_id: 8, target_function_id: 9)
     quiet.update(baseline_throughput: 1.0)
-    Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id)
-    Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id, created_at: Time.now - 45)
+    Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(synapse_id: synapse.id)
+    Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(synapse_id: synapse.id, created_at: Time.now - 45)
     homeostasis = { window_seconds: 30, spike_multiplier: 1.5, spike_duration_seconds: 0, drought_multiplier: 0.5, baseline_alpha: 1.0 }
     Legion::Settings.with_overlay(extensions: { synapse: { homeostasis: homeostasis } }) do
       expect(Legion::Extensions::Synapse::Actor::Homeostasis.allocate.action).to eq(spikes: 1, droughts: 1, updated: 2)
@@ -113,7 +113,7 @@ RSpec.describe Legion::Extensions::Synapse, 'routing settings' do
 
   it 'combines custom proposal weights, a throughput cap and a confidence scale' do
     synapse.update(blast_radius: 'MED', baseline_throughput: 0.25)
-    3.times { Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id) }
+    3.times { Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(synapse_id: synapse.id) }
     overrides = {
       challenge:    { impact_weights: { transform_mutation: 0.25 }, minimum_baseline_throughput: 2.0,
                    maximum_throughput_factor: 0.5, confidence_impact_scale: 0.25 },
@@ -129,7 +129,7 @@ RSpec.describe Legion::Extensions::Synapse, 'routing settings' do
 
   it 'uses the zero-weight override and the configured outcome threshold independently' do
     2.times do |index|
-      Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id, transform_success: index.zero?)
+      Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(synapse_id: synapse.id, transform_success: index.zero?)
     end
     challenge = { impact_weights: { transform_mutation: 0 }, outcome_observation_window: 2, outcome_success_threshold: 0.5 }
     Legion::Settings.with_overlay(extensions: { synapse: { challenge: challenge } }) do
@@ -138,8 +138,8 @@ RSpec.describe Legion::Extensions::Synapse, 'routing settings' do
       expect(client.apply_proposal(proposal_id: proposal.id)[:success]).to be(true)
       expect(client.resolve_challenge_outcomes(proposal_id: proposal.id)).to include(error: 'insufficient signals')
       2.times do |index|
-        Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id, passed_attention: true,
-                                                           transform_success: index.zero?, created_at: Time.now)
+        Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(synapse_id: synapse.id, passed_attention: true,
+                                                                       transform_success: index.zero?, created_at: Time.now)
       end
       expect(client.resolve_challenge_outcomes(proposal_id: proposal.id)).to include(success_rate: 0.5, resolved: 1)
       expect(client.challenges(proposal_id: proposal.id).first.outcome).to eq('correct')
@@ -149,7 +149,7 @@ RSpec.describe Legion::Extensions::Synapse, 'routing settings' do
   it 'limits reviewer history and retained reasoning while ignoring older observations' do
     synapse.update(blast_radius: 'HIGH')
     [0.2, 0.75].each do |confidence|
-      Legion::Data::Model::Synapse::SynapseChallenge.create(
+      Legion::Extensions::Synapse::Data::Model::SynapseChallenge.create(
         proposal_id: proposal.id, challenger_type: 'llm', verdict: 'support', outcome: 'correct', challenger_confidence: confidence
       )
     end
@@ -203,7 +203,7 @@ RSpec.describe Legion::Extensions::Synapse, 'routing settings' do
     knowledge = { query: 'routes', retrieval_limit: 2, seed_confidence_threshold: 0.5 }
     Legion::Settings.with_overlay(extensions: { synapse: { knowledge: knowledge } }) do
       expect(client.retrieve_and_seed(apollo_client: provider)[:count]).to eq(1)
-      expect(Legion::Data::Model::Synapse::Synapse.first.source_function_id).to eq(2)
+      expect(Legion::Extensions::Synapse::Data::Model::Synapse.first.source_function_id).to eq(2)
     end
     Legion::Settings.with_overlay(extensions: { synapse: { knowledge: { retrieval_limit: 0 } } }) do
       expect(client.retrieve_and_seed(apollo_client: provider)[:count]).to eq(0)

@@ -83,7 +83,7 @@ module Legion
                    routing_strategy: settings[:routing_strategy], origin: 'explicit', relationship_id: nil, **)
           started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
           log.debug { "create synapse source=#{source_function_id} target=#{target_function_id} origin=#{origin}" }
-          synapse = Legion::Data::Model::Synapse::Synapse.create(
+          synapse = Legion::Extensions::Synapse::Data::Model::Synapse.create(
             source_function_id: source_function_id,
             target_function_id: target_function_id,
             attention:          attention,
@@ -100,7 +100,7 @@ module Legion
         end
 
         def proposals(synapse_id:, status: nil, **)
-          proposals = Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: synapse_id)
+          proposals = Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(synapse_id: synapse_id)
           proposals = proposals.where(status: status) if status
           rows = proposals.order(Sequel.desc(:id)).all
           log.debug { "proposals synapse_id=#{synapse_id} status=#{status} count=#{rows.size}" }
@@ -114,7 +114,7 @@ module Legion
             return { success: false, error: "invalid status: #{status}" }
           end
 
-          proposal = Legion::Data::Model::Synapse::SynapseProposal[proposal_id]
+          proposal = Legion::Extensions::Synapse::Data::Model::SynapseProposal[proposal_id]
           unless proposal
             log.warn("review_proposal rejected proposal_id=#{proposal_id} reason=not_found")
             return { success: false, error: 'proposal not found' }
@@ -124,10 +124,10 @@ module Legion
             return { success: false, error: 'proposal requires a concrete change' }
           end
 
-          fields = { status: status, reviewed_at: Legion::Data::Model::Synapse::SynapseProposal.instant(value: Time.now) }
+          fields = { status: status, reviewed_at: Legion::Extensions::Synapse::Data::Model::SynapseProposal.instant(value: Time.now) }
           fields[:next_review_at] = nil
           fields[:challenge_state] = nil if proposal.challenge_state == 'challenging'
-          changed = Legion::Data::Model::Synapse::SynapseProposal.where(id: proposal_id).exclude(status: 'applied').update(fields)
+          changed = Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(id: proposal_id).exclude(status: 'applied').update(fields)
           return { success: false, error: 'proposal already applied' } if changed.zero?
 
           elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
@@ -144,13 +144,13 @@ module Legion
         end
 
         def challenges(proposal_id:, **)
-          rows = Legion::Data::Model::Synapse::SynapseChallenge.where(proposal_id: proposal_id).order(Sequel.desc(:id)).all
+          rows = Legion::Extensions::Synapse::Data::Model::SynapseChallenge.where(proposal_id: proposal_id).order(Sequel.desc(:id)).all
           log.debug { "challenges proposal_id=#{proposal_id} count=#{rows.size}" }
           rows
         end
 
         def challenger_stats(**)
-          resolved = Legion::Data::Model::Synapse::SynapseChallenge.exclude(outcome: nil)
+          resolved = Legion::Extensions::Synapse::Data::Model::SynapseChallenge.exclude(outcome: nil)
           stats = {
             total:   resolved.count,
             correct: resolved.where(outcome: 'correct').count,

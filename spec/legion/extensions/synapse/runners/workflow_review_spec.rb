@@ -10,9 +10,9 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
   let(:tenant) { 'example' }
   let(:source) { 'Legion::Extensions::Agentic::Executive::Runners::Goals' }
   let(:destination) { 'Example::Runners::Projects' }
-  let(:signals) { Legion::Data::Model::Synapse::SynapseSignal }
-  let(:proposals) { Legion::Data::Model::Synapse::SynapseProposal }
-  let(:verdicts) { Legion::Data::Model::Synapse::SynapseChallenge }
+  let(:signals) { Legion::Extensions::Synapse::Data::Model::SynapseSignal }
+  let(:proposals) { Legion::Extensions::Synapse::Data::Model::SynapseProposal }
+  let(:verdicts) { Legion::Extensions::Synapse::Data::Model::SynapseChallenge }
   let(:tasks) { Legion::Data::Model::Task }
   let(:review) { delivery(route: review_route, status: 'task.queued') }
 
@@ -30,7 +30,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
   end
 
   around do |example|
-    Legion::Data::Model::Synapse::Synapse.db.transaction(rollback: :always) { example.run }
+    Legion::Extensions::Synapse::Data::Model::Synapse.db.transaction(rollback: :always) { example.run }
   end
 
   before do
@@ -40,7 +40,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
   end
 
   def table(model:, name:, **, &definition)
-    Legion::Data::Model::Synapse::Synapse.db.create_table(name, &definition)
+    Legion::Extensions::Synapse::Data::Model::Synapse.db.create_table(name, &definition)
     stub_const("Legion::Data::Model::#{model}", Class.new(Sequel::Model) { set_dataset name })
   end
 
@@ -106,7 +106,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
   def enroll(trigger:, action:, **attributes)
     edge = Legion::Data::Model::Relationship.create(trigger_id: trigger.id, action_id: action.id, **attributes)
     client.enroll_relationship(relationship_id: edge.id)
-    Legion::Data::Model::Synapse::Synapse.first(relationship_id: edge.id)
+    Legion::Extensions::Synapse::Data::Model::Synapse.first(relationship_id: edge.id)
   end
 
   def delivery(route:, status:, tenant_id: tenant, parent: nil, **)
@@ -408,7 +408,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
       # Keep receipt validation and the normal runner on SQLite. Only the
       # contended route selection needs PostgreSQL's SQL generation.
       def cycle_with_busy_route
-        model = Legion::Data::Model::Synapse::Synapse
+        model = Legion::Extensions::Synapse::Data::Model::Synapse
         filters = { id: route.id, relationship_id: route.relationship_id, version: route.version, status: 'active' }
         postgres = Sequel.mock(host: :postgres, server_version: 170_000)
         selection = postgres.from(model.table_name).where(filters)

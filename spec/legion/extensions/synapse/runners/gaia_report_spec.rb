@@ -8,7 +8,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport do
   subject(:reporter) { Legion::Extensions::Synapse::Client.new }
 
   def make_synapse(status: 'active', confidence: 0.7, origin: 'explicit')
-    Legion::Data::Model::Synapse::Synapse.create(
+    Legion::Extensions::Synapse::Data::Model::Synapse.create(
       routing_strategy:    'direct',
       confidence:          confidence,
       baseline_throughput: 1.0,
@@ -19,10 +19,10 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport do
   end
 
   after(:each) do
-    Legion::Data::Model::Synapse::SynapseSignal.each(&:delete)
-    Legion::Data::Model::Synapse::SynapseProposal.each(&:delete)
-    Legion::Data::Model::Synapse::SynapseMutation.each(&:delete)
-    Legion::Data::Model::Synapse::Synapse.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::SynapseSignal.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::SynapseProposal.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::SynapseMutation.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::Synapse.each(&:delete)
   end
 
   describe '#gaia_summary' do
@@ -166,13 +166,13 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport do
   describe '#gaia_reflection' do
     it 'bounds the shared workflow evidence and separates pending, filtered and confirmed deliveries' do
       route = make_synapse(status: 'active', confidence: 0.8)
-      model = Legion::Data::Model::Synapse::SynapseSignal
+      model = Legion::Extensions::Synapse::Data::Model::SynapseSignal
       model.create(synapse_id: route.id, downstream_outcome: 'success', created_at: Time.now - 7200)
       model.create(synapse_id: route.id, passed_attention: false, transform_success: false)
       model.create(synapse_id: route.id, passed_attention: true, transform_success: false)
       model.create(synapse_id: route.id, task_id: 17, target_runner_class: 'Target', target_function: 'save', transform_success: true)
       model.create(synapse_id: route.id, task_id: 18, target_runner_class: 'Target', target_function: 'save', downstream_outcome: 'failed')
-      review = Legion::Data::Model::Synapse::SynapseProposal.create(
+      review = Legion::Extensions::Synapse::Data::Model::SynapseProposal.create(
         synapse_id: route.id, status: 'pending', trigger: 'proactive', proposal_type: 'route_change', challenge_state: 'review_only'
       )
       report = reporter.gaia_reflection
@@ -192,7 +192,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport do
     let(:synapse) { make_synapse }
 
     it 'never transfers outcome counts between different destinations on the same synapse' do
-      model = Legion::Data::Model::Synapse::SynapseSignal
+      model = Legion::Extensions::Synapse::Data::Model::SynapseSignal
       model.create(synapse_id: synapse.id, task_id: 31, target_runner_class: 'Source', target_function: 'apply', downstream_outcome: 'success')
       model.create(synapse_id: synapse.id, task_id: 32, target_runner_class: 'Other', target_function: 'apply', downstream_outcome: 'failed')
       model.create(synapse_id: synapse.id, task_id: 33, target_runner_class: 'Other', target_function: 'retry')
@@ -234,7 +234,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport do
     context 'with recent mutations' do
       before do
         2.times do
-          Legion::Data::Model::Synapse::SynapseMutation.create(
+          Legion::Extensions::Synapse::Data::Model::SynapseMutation.create(
             synapse_id:    synapse.id,
             version:       2,
             mutation_type: 'confidence_changed',
@@ -242,7 +242,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport do
             outcome:       nil
           )
         end
-        Legion::Data::Model::Synapse::SynapseMutation.create(
+        Legion::Extensions::Synapse::Data::Model::SynapseMutation.create(
           synapse_id:    synapse.id,
           version:       3,
           mutation_type: 'route_changed',

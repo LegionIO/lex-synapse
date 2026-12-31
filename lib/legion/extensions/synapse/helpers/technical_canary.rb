@@ -58,7 +58,7 @@ module Legion
               # Some pre-1.3.3 writers formatted this exact two-field scope
               # with whitespace. The stored claim already owns the revision.
               earlier = identity(payload: payload, tenant_id: parent.tenant_id, pretty: true)
-              return if earlier != key && Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse[:id], evaluation_key: earlier).any?
+              return if earlier != key && Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: synapse[:id], evaluation_key: earlier).any?
 
               key
             rescue Legion::JSON::ParseError => e

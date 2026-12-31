@@ -16,9 +16,9 @@ if ENV.key?('SYNAPSE_TEST_PG_SOCKET')
       Sequel.connect(adapter: :postgres, host: socket, port: Integer(ENV.fetch('SYNAPSE_TEST_PG_PORT', '5432')),
                      user: 'fixture', database: 'postgres', max_connections: 1, connect_timeout: 3)
     end
-    let(:routes) { Legion::Data::Model::Synapse::Synapse }
-    let(:signals) { Legion::Data::Model::Synapse::SynapseSignal }
-    let(:mutations) { Legion::Data::Model::Synapse::SynapseMutation }
+    let(:routes) { Legion::Extensions::Synapse::Data::Model::Synapse }
+    let(:signals) { Legion::Extensions::Synapse::Data::Model::SynapseSignal }
+    let(:mutations) { Legion::Extensions::Synapse::Data::Model::SynapseMutation }
     let(:actor) { described_class.allocate }
 
     around do |example|

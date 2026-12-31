@@ -37,7 +37,7 @@ module Legion
               return { success: true, skipped: true }
             end
 
-            proposal = Legion::Data::Model::Synapse::SynapseProposal[proposal_id]
+            proposal = Legion::Extensions::Synapse::Data::Model::SynapseProposal[proposal_id]
             unless proposal
               log.warn("#{__method__} rejected proposal_id=#{proposal_id} reason=not_found")
               return { success: false, error: 'proposal not found' }
@@ -47,7 +47,7 @@ module Legion
             log.debug { "challenge_proposal proposal_id=#{proposal_id} eligible=#{challengeable} status=#{proposal.status}" }
             return { success: false, error: 'proposal not challengeable' } unless challengeable
 
-            synapse = Legion::Data::Model::Synapse::Synapse[proposal.synapse_id]
+            synapse = Legion::Extensions::Synapse::Data::Model::Synapse[proposal.synapse_id]
             unless synapse
               log.warn("#{__method__} rejected proposal_id=#{proposal_id} reason=missing_synapse")
               return { success: false, error: 'synapse not found' }
@@ -77,7 +77,7 @@ module Legion
 
           def resolve_challenge_outcomes(proposal_id:, **)
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
-            proposal = Legion::Data::Model::Synapse::SynapseProposal[proposal_id]
+            proposal = Legion::Extensions::Synapse::Data::Model::SynapseProposal[proposal_id]
             unless proposal
               log.warn("#{__method__} rejected proposal_id=#{proposal_id} reason=not_found")
               return { success: false, error: 'proposal not found' }
@@ -103,7 +103,7 @@ module Legion
 
           def apply_proposal(proposal_id:, **)
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
-            proposal = Legion::Data::Model::Synapse::SynapseProposal[proposal_id]
+            proposal = Legion::Extensions::Synapse::Data::Model::SynapseProposal[proposal_id]
             unless proposal
               log.warn("#{__method__} rejected proposal_id=#{proposal_id} reason=not_found")
               return { success: false, error: 'proposal not found' }
@@ -117,7 +117,7 @@ module Legion
               return { success: false, error: 'proposal output missing' }
             end
 
-            synapse = Legion::Data::Model::Synapse::Synapse[proposal.synapse_id]
+            synapse = Legion::Extensions::Synapse::Data::Model::Synapse[proposal.synapse_id]
             unless synapse
               log.warn("#{__method__} rejected proposal_id=#{proposal_id} reason=missing_synapse")
               return { success: false, error: 'synapse not found' }
@@ -125,8 +125,8 @@ module Legion
 
             impact, = proposal_impact(proposal: proposal, synapse: synapse) if proposal.status == 'auto_accepted'
             if impact && review_required?(impact: impact, synapse: synapse)
-              reviewed = Legion::Data::Model::Synapse::SynapseChallenge.where(proposal_id: proposal.id, challenger_type: 'llm',
-                                                                              verdict: %w[support challenge]).any?
+              reviewed = Legion::Extensions::Synapse::Data::Model::SynapseChallenge.where(proposal_id: proposal.id, challenger_type: 'llm',
+                                                                                          verdict: %w[support challenge]).any?
               return defer_review(proposal: proposal, reason: :reviewer_unavailable) unless reviewed
             end
 
@@ -158,7 +158,7 @@ module Legion
             end
 
             applied = 0
-            Legion::Data::Model::Synapse::SynapseProposal.where(status: 'auto_accepted').order(Sequel.asc(:id)).limit(max).each do |proposal|
+            Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(status: 'auto_accepted').order(Sequel.asc(:id)).limit(max).each do |proposal|
               result = apply_proposal(proposal_id: proposal.id)
               applied += 1 if result[:success]
               deferred += 1 if result[:deferred]
@@ -196,7 +196,7 @@ module Legion
             available = Sequel.|({ challenge_state: nil }, { challenge_state: 'deferred' })
             interrupted = Sequel.&({ challenge_state: 'challenging' },
                                    Sequel.|(Sequel.~(next_review_at: nil), Sequel[:created_at] < now - timeout))
-            Legion::Data::Model::Synapse::SynapseProposal.where(status: 'pending').where(due).where(Sequel.|(available, interrupted))
+            Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(status: 'pending').where(due).where(Sequel.|(available, interrupted))
           end
 
           def claim_review(proposal:, impact:, scale:)
@@ -216,8 +216,8 @@ module Legion
             # The provider has returned. Claim this exact attempt before saving
             # any votes so an operator decision or newer attempt always wins.
             proposal.db.transaction do
-              owner = Legion::Data::Model::Synapse::SynapseProposal.where(id: proposal.id, status: 'pending', challenge_state: 'challenging',
-                                                                          review_attempts: proposal.review_attempts)
+              owner = Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(id: proposal.id, status: 'pending', challenge_state: 'challenging',
+                                                                                      review_attempts: proposal.review_attempts)
               next { success: false, reason: :superseded, proposal_id: proposal.id } if owner.update(next_review_at: nil).zero?
 
               if required
@@ -232,8 +232,8 @@ module Legion
           end
 
           def resolve_ready_challenges
-            pending = Legion::Data::Model::Synapse::SynapseChallenge.where(outcome: nil).exclude(verdict: 'abstain').select(:proposal_id)
-            applied = Legion::Data::Model::Synapse::SynapseProposal.where(status: 'applied', id: pending)
+            pending = Legion::Extensions::Synapse::Data::Model::SynapseChallenge.where(outcome: nil).exclude(verdict: 'abstain').select(:proposal_id)
+            applied = Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(status: 'applied', id: pending)
             applied.select_map(:id).count do |id|
               resolve_challenge_outcomes(proposal_id: id)[:resolved].to_i.positive?
             end
@@ -242,13 +242,13 @@ module Legion
           def observed_outcomes(proposal:, window:)
             # Compare in the database so legacy second-precision timestamps
             # retain their original representation on SQLite.
-            cutoff = Legion::Data::Model::Synapse::SynapseProposal.where(id: proposal.id)
-                                                                  .select(Sequel.function(:coalesce, :reviewed_at, :created_at))
-            signals = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: proposal.synapse_id).where { created_at >= cutoff }
+            cutoff = Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(id: proposal.id)
+                                                                              .select(Sequel.function(:coalesce, :reviewed_at, :created_at))
+            signals = Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: proposal.synapse_id).where { created_at >= cutoff }
             # A replacement or reversion ends this proposal's observation
             # window. Its pending deliveries may still finish later.
-            replacement = Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: proposal.synapse_id)
-                                                                       .where { created_at > cutoff }
+            replacement = Legion::Extensions::Synapse::Data::Model::SynapseMutation.where(synapse_id: proposal.synapse_id)
+                                                                                   .where { created_at > cutoff }
             if replacement.any?
               boundary = replacement.select(Sequel.function(:min, Sequel[:synapse_mutations][:created_at]))
               signals = signals.where(Sequel[:synapse_signals][:created_at] < boundary)
@@ -265,7 +265,7 @@ module Legion
           end
 
           def grade_challenges(proposal_id:, succeeded:)
-            model = Legion::Data::Model::Synapse::SynapseChallenge
+            model = Legion::Extensions::Synapse::Data::Model::SynapseChallenge
             pending = model.where(proposal_id: proposal_id, outcome: nil).exclude(verdict: 'abstain')
             pending.all.sum do |challenge|
               correct = (challenge.verdict == 'support') == succeeded
@@ -278,8 +278,8 @@ module Legion
 
           def apply_mutation(proposal:, mutation:)
             proposal.db.transaction do
-              claimed = Legion::Data::Model::Synapse::SynapseProposal.where(id: proposal.id, status: proposal.status)
-                                                                     .update(status: 'applied')
+              claimed = Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(id: proposal.id, status: proposal.status)
+                                                                                 .update(status: 'applied')
               next { success: false, error: 'proposal already claimed' } if claimed.zero?
 
               result = Legion::Extensions::Synapse::Runners::Mutate.mutate(
@@ -290,13 +290,13 @@ module Legion
               # automatic proposal was approved. Preserve it for inspection.
               if result[:reason] == :relationship_rule
                 status = proposal.status == 'auto_accepted' ? 'pending' : proposal.status
-                Legion::Data::Model::Synapse::SynapseProposal.where(id: proposal.id).update(status: status, challenge_state: 'review_only')
+                Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(id: proposal.id).update(status: status, challenge_state: 'review_only')
                 next result.merge(proposal_id: proposal.id, status: status)
               end
               raise Sequel::Error, result[:error] unless result[:success]
 
-              Legion::Data::Model::Synapse::SynapseProposal.where(id: proposal.id).update(
-                reviewed_at: Legion::Data::Model::Synapse::SynapseProposal.instant(value: Time.now)
+              Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(id: proposal.id).update(
+                reviewed_at: Legion::Extensions::Synapse::Data::Model::SynapseProposal.instant(value: Time.now)
               )
               result.merge(proposal_id: proposal.id, status: 'applied', decision: 'applied')
             end
@@ -312,8 +312,9 @@ module Legion
             expired = attempts >= settings[:challenge][:review_max_attempts]
             delay = [settings[:challenge][:review_retry_seconds] * (2**(attempts - 1)), settings[:challenge][:review_max_retry_seconds]].min
             due = expired ? nil : Time.now + delay
-            owner = Legion::Data::Model::Synapse::SynapseProposal.where(id: proposal.id, status: proposal.status, challenge_state: proposal.challenge_state,
-                                                                        review_attempts: proposal.review_attempts)
+            owner = Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(
+              id: proposal.id, status: proposal.status, challenge_state: proposal.challenge_state, review_attempts: proposal.review_attempts
+            )
             changed = owner.update(status: expired ? 'expired' : 'pending', challenge_state: 'deferred', challenge_score: nil,
                                    review_attempts: attempts, next_review_at: due)
             return { success: false, reason: :superseded, proposal_id: proposal.id } if changed.zero?
@@ -336,21 +337,21 @@ module Legion
           end
 
           def conflict_check(proposal)
-            conflicts = Legion::Data::Model::Synapse::SynapseProposal.where(
+            conflicts = Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(
               synapse_id:    proposal.synapse_id,
               proposal_type: proposal.proposal_type,
               status:        'pending'
             ).exclude(id: proposal.id).where(Sequel.|({ challenge_state: nil }, Sequel.~(challenge_state: 'review_only')))
 
             if conflicts.any?
-              Legion::Data::Model::Synapse::SynapseChallenge.create(
+              Legion::Extensions::Synapse::Data::Model::SynapseChallenge.create(
                 proposal_id: proposal.id, challenger_type: 'conflict',
                 verdict: 'challenge',
                 reasoning: "#{conflicts.count} conflicting #{proposal.proposal_type} proposal(s) pending on same synapse",
                 challenger_confidence: settings[:challenge][:challenger_starting_confidence]
               )
             else
-              Legion::Data::Model::Synapse::SynapseChallenge.create(
+              Legion::Extensions::Synapse::Data::Model::SynapseChallenge.create(
                 proposal_id: proposal.id, challenger_type: 'conflict',
                 verdict: 'support', reasoning: 'no conflicting proposals',
                 challenger_confidence: settings[:challenge][:challenger_starting_confidence]
@@ -374,7 +375,7 @@ module Legion
             elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
             log.debug { "challenge review proposal_id=#{proposal.id} verdict=#{verdict} duration_ms=#{elapsed}" }
             llm_confidence = rolling_llm_confidence
-            Legion::Data::Model::Synapse::SynapseChallenge.new(
+            Legion::Extensions::Synapse::Data::Model::SynapseChallenge.new(
               proposal_id: proposal.id, challenger_type: 'llm',
               verdict: verdict, reasoning: reasoning,
               challenger_confidence: llm_confidence
@@ -383,7 +384,7 @@ module Legion
             raise if e.is_a?(NameError) || e.is_a?(ArgumentError) || e.is_a?(TypeError) || e.is_a?(Sequel::Error)
 
             handle_exception(e, level: :warn, operation: :challenge_llm, proposal_id: proposal.id)
-            Legion::Data::Model::Synapse::SynapseChallenge.new(
+            Legion::Extensions::Synapse::Data::Model::SynapseChallenge.new(
               proposal_id: proposal.id, challenger_type: 'llm',
               verdict: 'abstain', reasoning: "LLM error: #{e.message}",
               challenger_confidence: settings[:challenge][:challenger_starting_confidence]
@@ -391,8 +392,8 @@ module Legion
           end
 
           def aggregate_challenges(proposal)
-            challenges = Legion::Data::Model::Synapse::SynapseChallenge.where(proposal_id: proposal.id)
-                                                                       .exclude(verdict: 'abstain').all
+            challenges = Legion::Extensions::Synapse::Data::Model::SynapseChallenge.where(proposal_id: proposal.id)
+                                                                                   .exclude(verdict: 'abstain').all
 
             if challenges.empty?
               proposal.update(status: 'auto_accepted', challenge_state: 'challenged', challenge_score: 0.0)
@@ -431,7 +432,7 @@ module Legion
             end
 
             weighted = weights[key] * multiplier
-            recent_signals = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).count
+            recent_signals = Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: synapse.id).count
             baseline = [synapse.baseline_throughput, challenge[:minimum_baseline_throughput]].max
             maximum = challenge[:maximum_throughput_factor]
             throughput_factor = if recent_signals.zero?
@@ -485,9 +486,9 @@ module Legion
             limit = settings[:challenge][:challenger_history_limit]
             return settings[:challenge][:challenger_starting_confidence] unless limit.positive?
 
-            recent = Legion::Data::Model::Synapse::SynapseChallenge.where(challenger_type: 'llm')
-                                                                   .exclude(outcome: nil)
-                                                                   .order(Sequel.desc(:id)).limit(limit).all
+            recent = Legion::Extensions::Synapse::Data::Model::SynapseChallenge.where(challenger_type: 'llm')
+                                                                               .exclude(outcome: nil)
+                                                                               .order(Sequel.desc(:id)).limit(limit).all
             return settings[:challenge][:challenger_starting_confidence] if recent.empty?
 
             recent.sum(&:challenger_confidence).to_f / recent.size

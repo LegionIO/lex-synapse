@@ -9,7 +9,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Pain do
   subject(:handler) { Legion::Extensions::Synapse::Client.new }
 
   let(:synapse) do
-    Legion::Data::Model::Synapse::Synapse.create(
+    Legion::Extensions::Synapse::Data::Model::Synapse.create(
       routing_strategy:    'direct',
       confidence:          0.7,
       baseline_throughput: 1.0,
@@ -20,8 +20,8 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Pain do
   end
 
   after do
-    Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).delete
-    Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).delete
+    Legion::Extensions::Synapse::Data::Model::SynapseMutation.where(synapse_id: synapse.id).delete
+    Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: synapse.id).delete
     synapse.delete
   end
 
@@ -35,36 +35,36 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Pain do
     it 'records a failed signal' do
       expect do
         handler.handle_pain(synapse_id: synapse.id)
-      end.to change { Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).count }.by(1)
+      end.to change { Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: synapse.id).count }.by(1)
 
-      signal = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).first
+      signal = Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: synapse.id).first
       expect(signal.downstream_outcome).to eq('failed')
     end
 
     it 'rejects an uncorrelated task without adding a second failure signal' do
       expect(handler.handle_pain(synapse_id: synapse.id, task_id: 42)[:success]).to be(false)
-      expect(Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).count).to eq(0)
+      expect(Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: synapse.id).count).to eq(0)
     end
 
     it 'resolves task-only notifications to their evaluation and handles redelivery once' do
-      signal = Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id, task_id: 42)
+      signal = Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(synapse_id: synapse.id, task_id: 42)
       expect(handler.handle_pain(synapse_id: synapse.id, task_id: 42)[:success]).to be(true)
       confidence = synapse.refresh.confidence
       expect(handler.handle_pain(synapse_id: synapse.id, task_id: 42)).to include(duplicate: true)
       expect(synapse.refresh.confidence).to eq(confidence)
-      expect(Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).count).to eq(1)
+      expect(Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: synapse.id).count).to eq(1)
       expect(signal.refresh.downstream_outcome).to eq('failed')
     end
 
     it 'accepts a signal-only notification when its task was already attached' do
-      signal = Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id, task_id: 42)
+      signal = Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(synapse_id: synapse.id, task_id: 42)
       expect(handler.handle_pain(synapse_id: synapse.id, signal_id: signal.id)).to include(success: true, consecutive_failures: 1)
       expect(signal.refresh.downstream_outcome).to eq('failed')
       expect(handler.handle_pain(synapse_id: synapse.id, signal_id: signal.id)).to include(duplicate: true)
     end
 
     it 'rejects mismatched and unknown signal IDs without reporting them as duplicates' do
-      signal = Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id, task_id: 42)
+      signal = Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(synapse_id: synapse.id, task_id: 42)
       expect(handler.handle_pain(synapse_id: synapse.id, signal_id: signal.id, task_id: 99)).to include(success: false)
       expect(handler.handle_pain(synapse_id: synapse.id, signal_id: 999_999)).to include(success: false)
       expect(signal.refresh.downstream_outcome).to be_nil
@@ -72,7 +72,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Pain do
     end
 
     it 'rolls back the outcome claim when the confidence write fails' do
-      signal = Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id, task_id: 42)
+      signal = Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(synapse_id: synapse.id, task_id: 42)
       allow(Legion::Extensions::Synapse::Helpers::Confidence).to receive(:adjust_persisted).and_raise(Sequel::DatabaseError, 'write failed')
       expect { handler.handle_pain(synapse_id: synapse.id, task_id: 42) }.to raise_error(Sequel::DatabaseError)
       expect(signal.refresh.downstream_outcome).to be_nil
@@ -99,7 +99,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Pain do
     it 'ignores pending and neutral evaluations when counting downstream failures' do
       [nil, 'skipped'].each do |outcome|
         handler.handle_pain(synapse_id: synapse.id)
-        Legion::Data::Model::Synapse::SynapseSignal.create(
+        Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
           synapse_id: synapse.id, passed_attention: true, transform_success: true, downstream_outcome: outcome
         )
       end
@@ -111,7 +111,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Pain do
 
     it 'ends a failure streak on a completed successful outcome' do
       handler.handle_pain(synapse_id: synapse.id)
-      Legion::Data::Model::Synapse::SynapseSignal.create(
+      Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
         synapse_id: synapse.id, passed_attention: true, transform_success: true, downstream_outcome: 'success'
       )
 
@@ -133,7 +133,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Pain do
         after_state  = Legion::JSON.dump({ attention: nil, transform: nil, routing_strategy: 'direct',
                                           confidence: 0.7, status: 'active' })
         synapse.update(version: 2)
-        Legion::Data::Model::Synapse::SynapseMutation.create(
+        Legion::Extensions::Synapse::Data::Model::SynapseMutation.create(
           synapse_id:    synapse.id,
           version:       2,
           mutation_type: 'confidence_changed',
@@ -143,7 +143,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Pain do
           outcome:       'applied'
         )
         3.times do
-          Legion::Data::Model::Synapse::SynapseSignal.create(
+          Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
             synapse_id:         synapse.id,
             passed_attention:   true,
             transform_success:  true,
@@ -166,7 +166,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Pain do
         # More than baseline_signals * 2 failures in last 5 minutes
         # baseline_throughput=1.0, baseline_signals=max(5,5)=5, threshold=10
         11.times do
-          Legion::Data::Model::Synapse::SynapseSignal.create(
+          Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
             synapse_id:         synapse.id,
             passed_attention:   true,
             transform_success:  true,

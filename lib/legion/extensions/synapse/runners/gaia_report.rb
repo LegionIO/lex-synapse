@@ -55,7 +55,7 @@ module Legion
 
           def gaia_summary(**)
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
-            synapses = Legion::Data::Model::Synapse::Synapse.all
+            synapses = Legion::Extensions::Synapse::Data::Model::Synapse.all
             active = synapses.select { |s| s.status == 'active' }
             dampened = synapses.select { |s| s.status == 'dampened' }
             observing = synapses.select { |s| s.status == 'observing' }
@@ -88,7 +88,7 @@ module Legion
             summary = gaia_summary
             cutoff = Time.now - 3600
             limit = settings[:proposals][:routing_sample_limit]
-            recent_mutations = Legion::Data::Model::Synapse::SynapseMutation
+            recent_mutations = Legion::Extensions::Synapse::Data::Model::SynapseMutation
                                .where { created_at >= cutoff }
                                .all
 
@@ -111,7 +111,7 @@ module Legion
           def workflow_outcomes(cutoff:, limit:)
             return [] unless limit.positive?
 
-            model = Legion::Data::Model::Synapse::SynapseSignal
+            model = Legion::Extensions::Synapse::Data::Model::SynapseSignal
             start = model.instant(value: cutoff)
             signals = model.where { created_at >= start }.reverse_order(:id).limit(limit)
                            .select(:synapse_id, :task_id, :passed_attention, :transform_success,
@@ -134,9 +134,9 @@ module Legion
           def pending_reviews(limit:)
             return [] unless limit.positive?
 
-            Legion::Data::Model::Synapse::SynapseProposal.where(status: 'pending', challenge_state: %w[review_only challenged deferred])
-                                                         .reverse_order(:id).limit(limit)
-                                                         .select(:id, :synapse_id, :proposal_type, :trigger, :challenge_state).map(&:values)
+            Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(status: 'pending', challenge_state: %w[review_only challenged deferred])
+                                                                     .reverse_order(:id).limit(limit)
+                                                                     .select(:id, :synapse_id, :proposal_type, :trigger, :challenge_state).map(&:values)
           end
 
           def avg_confidence(synapses)

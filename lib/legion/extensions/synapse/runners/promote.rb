@@ -57,10 +57,10 @@ module Legion
             end
 
             cutoff = Time.now - (hours * 3600)
-            candidates = Legion::Data::Model::Synapse::Synapse.where(status: 'active')
-                                                              .where { (confidence >= threshold) & (created_at <= cutoff) }
+            candidates = Legion::Extensions::Synapse::Data::Model::Synapse.where(status: 'active')
+                                                                          .where { (confidence >= threshold) & (created_at <= cutoff) }
             candidates = candidates.where(id: synapse_id) if synapse_id
-            recent = Legion::Data::Model::Synapse::SynapseMutation.where { created_at > cutoff }.select(:synapse_id)
+            recent = Legion::Extensions::Synapse::Data::Model::SynapseMutation.where { created_at > cutoff }.select(:synapse_id)
             candidates.exclude(id: recent).all
           end
 

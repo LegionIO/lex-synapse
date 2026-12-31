@@ -9,25 +9,25 @@ RSpec.describe 'Synapse repair eligibility and consecutive successes' do
   let(:synapse) { client.create(source_function_id: 1, target_function_id: 2) }
 
   after do
-    Legion::Data::Model::Synapse::SynapseChallenge.each(&:delete)
-    Legion::Data::Model::Synapse::SynapseProposal.each(&:delete)
-    Legion::Data::Model::Synapse::SynapseSignal.each(&:delete)
-    Legion::Data::Model::Synapse::SynapseMutation.each(&:delete)
-    Legion::Data::Model::Synapse::Synapse.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::SynapseChallenge.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::SynapseProposal.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::SynapseSignal.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::SynapseMutation.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::Synapse.each(&:delete)
   end
 
   it 'reverts persisted routing after three interleaved evaluations and correlated failures' do
     client.mutate(synapse_id: synapse.id, mutation_type: 'route_changed', changes: { routing_strategy: 'broadcast' }, trigger: 'manual')
     3.times do |task_id|
       evaluation = client.evaluate(synapse_id: synapse.id)
-      Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).where(id: evaluation[:signal_id]).update(task_id: task_id)
+      Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: synapse.id).where(id: evaluation[:signal_id]).update(task_id: task_id)
       result = client.handle_pain(synapse_id: synapse.id, task_id: task_id)
       expect(result[:consecutive_failures]).to eq(task_id + 1)
       expect(result[:reverted]).to be(true) if task_id == 2
     end
     expect(synapse.refresh.routing_strategy).to eq('direct')
     expect(synapse.version).to eq(1)
-    expect(Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).count).to eq(3)
+    expect(Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: synapse.id).count).to eq(3)
   end
 
   it 'offers repair when validation lowers an eligible synapse below autonomy' do
@@ -37,14 +37,14 @@ RSpec.describe 'Synapse repair eligibility and consecutive successes' do
     expect(client.evaluate(synapse_id: synapse.id)[:success]).to be(false)
     expect(synapse.refresh.confidence).to be_within(0.0001).of(0.77)
     expect(synapse.consecutive_successes).to eq(0)
-    expect(Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: synapse.id).first.proposal_type).to eq('transform_mutation')
+    expect(Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(synapse_id: synapse.id).first.proposal_type).to eq('transform_mutation')
   end
 
   it 'does not grant repair eligibility to a previously ineligible synapse' do
     synapse.update(confidence: 0.7, transform: '{"template":"bad"}')
     allow(transformer).to receive(:transform).and_return(success: false, errors: ['invalid'])
     client.evaluate(synapse_id: synapse.id)
-    expect(Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: synapse.id).count).to eq(0)
+    expect(Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(synapse_id: synapse.id).count).to eq(0)
   end
 
   it 'persists the success streak across client instances' do
@@ -107,7 +107,7 @@ RSpec.describe 'Synapse repair eligibility and consecutive successes' do
   end
 
   it 'applies pain to confidence committed after the initial synapse read' do
-    signal_model = Legion::Data::Model::Synapse::SynapseSignal
+    signal_model = Legion::Extensions::Synapse::Data::Model::SynapseSignal
     allow(signal_model).to receive(:create).and_wrap_original do |create, **attributes|
       synapse.update(confidence: 0.8, consecutive_successes: 12)
       create.call(**attributes)

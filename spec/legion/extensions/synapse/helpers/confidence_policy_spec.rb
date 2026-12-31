@@ -12,7 +12,7 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::Confidence, 'native confide
 
   around do |example|
     Legion::Settings.with_overlay(extensions: { synapse: { confidence: policy, proposals: proposals } }) do
-      Legion::Data::Model::Synapse::Synapse.db.transaction(rollback: :always) { example.run }
+      Legion::Extensions::Synapse::Data::Model::Synapse.db.transaction(rollback: :always) { example.run }
     end
   end
 
@@ -73,7 +73,7 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::Confidence, 'native confide
     expect(at_limit).to be_within(1e-10).of(0.43)
 
     # An intervening evaluation must win over the stale model instance.
-    Legion::Data::Model::Synapse::Synapse.where(id: synapse.id).update(confidence: 0.5, consecutive_successes: 2)
+    Legion::Extensions::Synapse::Data::Model::Synapse.where(id: synapse.id).update(confidence: 0.5, consecutive_successes: 2)
     above_limit = described_class.adjust_persisted(synapse: synapse, event: :success, consecutive_bonus_threshold: 100)
     expect(above_limit).to be_within(1e-10).of(0.62)
     expect(synapse.consecutive_successes).to eq(3)
@@ -156,8 +156,8 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::Confidence, 'native confide
     expect(transformer).not_to receive(:transform)
     guarded = Legion::Extensions::Synapse::Client.new(conditioner_client: conditioner, transformer_client: transformer)
     expect(guarded.evaluate(synapse_id: synapse.id)).to include(mode: :observe, passed: true, transformed: false)
-    expect(Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).first.passed_attention).to be(false)
-    expect(Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: synapse.id).count).to eq(0)
+    expect(Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: synapse.id).first.passed_attention).to be(false)
+    expect(Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(synapse_id: synapse.id).count).to eq(0)
     expect(described_class.autonomy_mode(confidence: synapse.refresh.confidence)).to eq(:autonomous)
   end
 
@@ -174,7 +174,7 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::Confidence, 'native confide
     guarded = Legion::Extensions::Synapse::Client.new(conditioner_client: conditioner, transformer_client: transformer)
     expect(guarded.evaluate(synapse_id: synapse.id)).to include(mode: :transform, passed: true)
     expect(synapse.refresh.confidence).to be_within(1e-10).of(0.72)
-    expect(Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: synapse.id).count).to eq(0)
+    expect(Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(synapse_id: synapse.id).count).to eq(0)
   end
 
   it 'does not bypass attention or a disabled proposal policy at a lower autonomy threshold' do
@@ -187,7 +187,7 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::Confidence, 'native confide
     guarded = Legion::Extensions::Synapse::Client.new(conditioner_client: conditioner, transformer_client: transformer)
     expect(guarded.evaluate(synapse_id: synapse.id)).to include(mode: :autonomous, passed: false, transformed: false)
     expect(synapse.refresh.confidence).to eq(0.7)
-    expect(Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: synapse.id).count).to eq(0)
+    expect(Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(synapse_id: synapse.id).count).to eq(0)
   end
 
   it 'can propose a review without executing a rejected transform or changing the live rule' do
@@ -200,7 +200,7 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::Confidence, 'native confide
     guarded = Legion::Extensions::Synapse::Client.new(conditioner_client: conditioner, transformer_client: transformer)
     expect(guarded.evaluate(synapse_id: synapse.id)).to include(mode: :autonomous, passed: false, transformed: false)
     expect(synapse.refresh.transform).to eq(rule)
-    expect(Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: synapse.id).select_map(:status)).to eq(['pending'])
+    expect(Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(synapse_id: synapse.id).select_map(:status)).to eq(['pending'])
   end
 
   it 'uses symmetric prior strength without overriding direct vetoes or widening the receipt contract' do
@@ -223,7 +223,7 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::Confidence, 'native confide
     end
     policy[:starting_scores] = nil
     expect { client.create(source_function_id: 4, target_function_id: 7) }.to raise_error(ArgumentError, /starting_scores/)
-    expect(Legion::Data::Model::Synapse::Synapse.count).to eq(0)
+    expect(Legion::Extensions::Synapse::Data::Model::Synapse.count).to eq(0)
   end
 
   it 'rejects invalid adjustments before touching the score or success streak' do

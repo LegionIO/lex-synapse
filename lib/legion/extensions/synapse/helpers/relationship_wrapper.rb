@@ -133,14 +133,14 @@ module Legion
               id = row[:id] || row[:relationship_id]
               raise ArgumentError, 'relationship id is required' unless id
 
-              existing = Legion::Data::Model::Synapse::Synapse.first(relationship_id: id)
+              existing = Legion::Extensions::Synapse::Data::Model::Synapse.first(relationship_id: id)
               return existing if existing
 
               source = row[:trigger_id] || row[:trigger_function_id]
               target = row[:action_id] || row[:function_id]
               raise ArgumentError, 'relationship requires source and destination functions' unless source && target
 
-              Legion::Data::Model::Synapse::Synapse.create(
+              Legion::Extensions::Synapse::Data::Model::Synapse.create(
                 source_function_id: source,
                 target_function_id: target,
                 relationship_id:    id,
@@ -154,7 +154,7 @@ module Legion
             end
 
             def unwrap(synapse_id:, **)
-              synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
+              synapse = Legion::Extensions::Synapse::Data::Model::Synapse[synapse_id]
               return { success: false, error: 'synapse not found' } unless synapse
               return { success: false, error: 'not a wrapped relationship' } unless synapse.relationship_id
 
@@ -168,8 +168,8 @@ module Legion
               current = synapse[field]
               return false if current.nil?
 
-              Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse[:id]).order(Sequel.desc(:version))
-                                                           .select_map(:after_state).each do |state|
+              Legion::Extensions::Synapse::Data::Model::SynapseMutation.where(synapse_id: synapse[:id]).order(Sequel.desc(:version))
+                                                                       .select_map(:after_state).each do |state|
                 next unless state.is_a?(String)
 
                 decoded = Legion::JSON.load(state)
@@ -193,7 +193,7 @@ module Legion
               cutoff = review_cutoff(options: row[:options]) if review
               return { success: false, reason: :invalid_review } if review && !review_edge?(row: row, source: source, target: target, cutoff: cutoff)
 
-              routes = Legion::Data::Model::Synapse::Synapse.where(relationship_id: row.id).limit(2).all
+              routes = Legion::Extensions::Synapse::Data::Model::Synapse.where(relationship_id: row.id).limit(2).all
               return { success: false, reason: :conflicting_route } unless compatible_routes?(routes: routes, row: row, review: review)
 
               result = { success: true, enrolled: routes.one?, synapse_id: routes.first&.id, source_function_id: source[:id], target_function_id: target[:id] }
@@ -213,7 +213,7 @@ module Legion
                                  target[:namespace] == Legion::Extensions::Synapse::Helpers::TechnicalCanary::TARGET
               return false unless Legion::Extensions::Synapse::Helpers::TechnicalCanary.valid?(row: row.values, source: source, target: target)
 
-              Legion::Data::Model::Synapse::Synapse.where(relationship_id: row.id).exclude(attention: nil, transform: nil).none?
+              Legion::Extensions::Synapse::Data::Model::Synapse.where(relationship_id: row.id).exclude(attention: nil, transform: nil).none?
             end
 
             def review_destination?(row:, target:)

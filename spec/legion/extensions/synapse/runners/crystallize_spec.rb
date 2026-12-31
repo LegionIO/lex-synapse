@@ -8,7 +8,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Crystallize do
   subject(:crystallizer) { Legion::Extensions::Synapse::Client.new }
 
   after do
-    Legion::Data::Model::Synapse::Synapse.where(origin: 'emergent').delete
+    Legion::Extensions::Synapse::Data::Model::Synapse.where(origin: 'emergent').delete
   end
 
   describe 'explicit relationship enrollment' do
@@ -61,14 +61,14 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Crystallize do
     end
 
     after do
-      Legion::Data::Model::Synapse::Synapse.where(relationship_id: 11).delete
+      Legion::Extensions::Synapse::Data::Model::Synapse.where(relationship_id: 11).delete
       DB.drop_table(:synapse_test_relationships, :functions, :runners, :extensions)
     end
 
     it 'opts in only configured live relationships and keeps learned state across cycles' do
       result = crystallizer.crystallize
       expect(result[:count]).to eq(1)
-      route = Legion::Data::Model::Synapse::Synapse[result[:created].first.fetch(:id)]
+      route = Legion::Extensions::Synapse::Data::Model::Synapse[result[:created].first.fetch(:id)]
       expect(route.values).to include(relationship_id: 11, origin: 'explicit', source_function_id: 1, target_function_id: 2)
       expect(Legion::JSON.load(route.transform)).to include(engine: 'jsonpath', template: '$.results')
       route.update(confidence: 0.9, status: 'dampened')
@@ -84,7 +84,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Crystallize do
       expect(crystallizer.relationship_status(relationship_id: 11)).to include(success: true, enrolled: false, synapse_id: nil)
       created = crystallizer.enroll_relationship(relationship_id: 11)
       expect(created).to include(created: true, enrolled: true, source_function_id: 1, target_function_id: 2)
-      route = Legion::Data::Model::Synapse::Synapse[created[:synapse_id]]
+      route = Legion::Extensions::Synapse::Data::Model::Synapse[created[:synapse_id]]
       route.update(confidence: 0.86)
       fresh = Legion::Extensions::Synapse::Client.new
       expect(fresh.enroll_relationship(relationship_id: 11)).to include(created: false, synapse_id: route.id)
@@ -102,7 +102,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Crystallize do
       Legion::Data::Model::Function[1].update(remote_invocable: false)
       created = crystallizer.enroll_relationship(relationship_id: 11)
       expect(created).to include(success: true)
-      route = Legion::Data::Model::Synapse::Synapse[created[:synapse_id]]
+      route = Legion::Extensions::Synapse::Data::Model::Synapse[created[:synapse_id]]
       route.update(status: 'dampened')
       expect(crystallizer.enroll_relationship(relationship_id: 11)).to include(success: false, reason: :conflicting_route)
       expect(route.refresh.status).to eq('dampened')
@@ -137,7 +137,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Crystallize do
 
     it 'creates an observing synapse without caller supplied pairs and does not duplicate it' do
       expect(crystallizer.crystallize[:count]).to eq(1)
-      synapse = Legion::Data::Model::Synapse::Synapse.first(source_function_id: 900, target_function_id: 901)
+      synapse = Legion::Extensions::Synapse::Data::Model::Synapse.first(source_function_id: 900, target_function_id: 901)
       expect(synapse.status).to eq('observing')
       expect(crystallizer.crystallize[:count]).to eq(0)
     end
@@ -189,7 +189,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Crystallize do
       let(:pairs) { [{ source_function_id: 201, target_function_id: 301, count: 25 }] }
 
       after do
-        Legion::Data::Model::Synapse::Synapse.where(
+        Legion::Extensions::Synapse::Data::Model::Synapse.where(
           source_function_id: 201, target_function_id: 301
         ).delete
       end
@@ -203,7 +203,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Crystallize do
 
       it 'sets origin to emergent' do
         crystallizer.crystallize(signal_pairs: pairs, threshold: 20)
-        synapse = Legion::Data::Model::Synapse::Synapse.where(
+        synapse = Legion::Extensions::Synapse::Data::Model::Synapse.where(
           source_function_id: 201, target_function_id: 301
         ).first
         expect(synapse.origin).to eq('emergent')
@@ -211,7 +211,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Crystallize do
 
       it 'sets status to observing' do
         crystallizer.crystallize(signal_pairs: pairs, threshold: 20)
-        synapse = Legion::Data::Model::Synapse::Synapse.where(
+        synapse = Legion::Extensions::Synapse::Data::Model::Synapse.where(
           source_function_id: 201, target_function_id: 301
         ).first
         expect(synapse.status).to eq('observing')
@@ -219,7 +219,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Crystallize do
 
       it 'sets confidence to 0.3 (emergent starting score)' do
         crystallizer.crystallize(signal_pairs: pairs, threshold: 20)
-        synapse = Legion::Data::Model::Synapse::Synapse.where(
+        synapse = Legion::Extensions::Synapse::Data::Model::Synapse.where(
           source_function_id: 201, target_function_id: 301
         ).first
         expect(synapse.confidence).to eq(0.3)
@@ -230,7 +230,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Crystallize do
       let(:pairs) { [{ source_function_id: 401, target_function_id: 501, count: 30 }] }
 
       let!(:existing) do
-        Legion::Data::Model::Synapse::Synapse.create(
+        Legion::Extensions::Synapse::Data::Model::Synapse.create(
           source_function_id:  401,
           target_function_id:  501,
           routing_strategy:    'direct',
@@ -260,7 +260,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Crystallize do
       end
 
       after do
-        Legion::Data::Model::Synapse::Synapse.where(
+        Legion::Extensions::Synapse::Data::Model::Synapse.where(
           source_function_id: [601, 603]
         ).delete
       end

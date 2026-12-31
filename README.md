@@ -604,9 +604,15 @@ human satisfaction. A reference is evidence for a separate evaluation.
 
 ## Data Model
 
-Synapse owns its migrations and the five models under `Legion::Data::Model::Synapse`.
+Synapse owns its migrations and the five models under `Legion::Extensions::Synapse::Data::Model`.
 The host loads them after migration. Standalone clients load each model on first use
 against the initialized Sequel connection.
+
+Version 0.4.58 restores the framework's extension-local model names. Direct Ruby
+references must use `Legion::Extensions::Synapse::Data::Model::Synapse` and its sibling
+model classes in place of `Legion::Data::Model::Synapse::*`. The former constants have
+no aliases. Client and runner operations, database tables, IDs and migrations retain
+their existing contracts.
 
 | Model | Table | Records |
 | --- | --- | --- |

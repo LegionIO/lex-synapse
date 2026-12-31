@@ -3,26 +3,28 @@
 require 'sequel'
 
 module Legion
-  module Data
-    module Model
-      module Synapse
-        class SynapseSignal < Sequel::Model
-          NEUTRAL_OUTCOMES = %w[skipped cancelled expired blocked].freeze
+  module Extensions
+    module Synapse
+      module Data
+        module Model
+          class SynapseSignal < Sequel::Model
+            NEUTRAL_OUTCOMES = %w[skipped cancelled expired blocked].freeze
 
-          many_to_one :synapse, class: 'Legion::Data::Model::Synapse::Synapse', key: :synapse_id
+            many_to_one :synapse, class: 'Legion::Extensions::Synapse::Data::Model::Synapse', key: :synapse_id
 
-          # These columns store PostgreSQL session wall time. Make the instant
-          # explicit at both boundaries so worker-local offsets cannot change it.
-          def self.instant(value:, **)
-            return value if value.nil? || db.database_type != :postgres
+            # These columns store PostgreSQL session wall time. Make the instant
+            # explicit at both boundaries so worker-local offsets cannot change it.
+            def self.instant(value:, **)
+              return value if value.nil? || db.database_type != :postgres
 
-            Sequel.cast(value, :timestamptz)
-          end
+              Sequel.cast(value, :timestamptz)
+            end
 
-          # A later confirmed result may supersede a skip or cancellation.
-          # Only the first confirmed result can claim a confidence change.
-          def self.unscored(**)
-            where(Sequel.|({ downstream_outcome: nil }, { downstream_outcome: NEUTRAL_OUTCOMES }))
+            # A later confirmed result may supersede a skip or cancellation.
+            # Only the first confirmed result can claim a confidence change.
+            def self.unscored(**)
+              where(Sequel.|({ downstream_outcome: nil }, { downstream_outcome: NEUTRAL_OUTCOMES }))
+            end
           end
         end
       end

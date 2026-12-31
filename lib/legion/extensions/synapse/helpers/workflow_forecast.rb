@@ -60,7 +60,7 @@ module Legion
           def workflow_vote
             return unless @proposal[:proposal_type] == 'workflow_review' && @proposal[:challenge_state] == 'review_only' && @proposal[:trigger] == 'proactive'
 
-            votes = Legion::Data::Model::Synapse::SynapseChallenge.where(proposal_id: @proposal[:id], challenger_type: 'workflow').limit(2).all
+            votes = Legion::Extensions::Synapse::Data::Model::SynapseChallenge.where(proposal_id: @proposal[:id], challenger_type: 'workflow').limit(2).all
             votes.first if votes.one? && votes.first.verdict == 'support'
           end
 
@@ -167,7 +167,7 @@ module Legion
             receipt = observation(signal: signal, vote: vote)
             output = @output.merge(observation: receipt)
             verdict = grade(outcome: receipt[:outcome])
-            proposal_model = Legion::Data::Model::Synapse::SynapseProposal
+            proposal_model = Legion::Extensions::Synapse::Data::Model::SynapseProposal
             options = proposal_model.db.database_type == :sqlite ? { mode: :immediate } : {}
             proposal_model.db.transaction(savepoint: true, **options) do
               identifiers = @proposal.slice(:id, :synapse_id, :signal_id, :proposal_type, :trigger, :inputs, :output, :status, :challenge_state)
@@ -188,8 +188,8 @@ module Legion
               end
               next false if owned.update(status: 'challenged', reviewed_at: now, next_review_at: nil, output: json_dump(output)).zero?
 
-              target = Legion::Data::Model::Synapse::SynapseChallenge.where(id: vote.id, proposal_id: @proposal[:id], challenger_type: 'workflow',
-                                                                            verdict: 'support', outcome: nil, resolved_at: nil)
+              target = Legion::Extensions::Synapse::Data::Model::SynapseChallenge.where(id: vote.id, proposal_id: @proposal[:id], challenger_type: 'workflow',
+                                                                                        verdict: 'support', outcome: nil, resolved_at: nil)
               reason = reasoning(task_id: signal[:task_id], outcome: receipt[:outcome])
               raise Sequel::Rollback unless target.update(reasoning: reason, outcome: verdict, resolved_at: now) == 1
 

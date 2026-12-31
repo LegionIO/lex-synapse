@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.58] - 2026-12-31
+### Fixed
+- Restore the framework's extension-local model namespace, `Legion::Extensions::Synapse::Data::Model`, and remove the custom model namespace selector. Update Synapse callers and associations together while preserving the existing tables, IDs, migrations and operation interfaces.
+- Direct Ruby model references must use the extension-local constants instead of `Legion::Data::Model::Synapse::*`; no aliases retain the former names.
+
 ## [0.4.57] - 2026-12-31
 ### Fixed
 - Bound each workflow forecast scan to its initial signal ID boundary. Concurrent arrivals remain eligible for the next pass without extending the current scan.

@@ -8,7 +8,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Dream do
   subject(:dreamer) { Legion::Extensions::Synapse::Client.new }
 
   def make_synapse(version: 1, confidence: 0.7, origin: 'explicit')
-    Legion::Data::Model::Synapse::Synapse.create(
+    Legion::Extensions::Synapse::Data::Model::Synapse.create(
       routing_strategy:    'direct',
       confidence:          confidence,
       baseline_throughput: 1.0,
@@ -19,7 +19,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Dream do
   end
 
   def make_mutation(synapse, version: 2, mutation_type: 'confidence_changed', trigger: 'manual', outcome: nil)
-    Legion::Data::Model::Synapse::SynapseMutation.create(
+    Legion::Extensions::Synapse::Data::Model::SynapseMutation.create(
       synapse_id:    synapse.id,
       version:       version,
       mutation_type: mutation_type,
@@ -29,8 +29,8 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Dream do
   end
 
   after(:each) do
-    Legion::Data::Model::Synapse::SynapseMutation.each(&:delete)
-    Legion::Data::Model::Synapse::Synapse.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::SynapseMutation.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::Synapse.each(&:delete)
   end
 
   describe '#dream_replay' do

@@ -7,7 +7,7 @@ Synapse wraps explicit Tasker relationships with observation, routing confidence
 - `Legion::Extensions::Synapse::Client` includes the runners. Its `evaluate` method uses the conditioner and transformer supplied at construction unless the caller overrides them.
 - `Legion::Extensions::Synapse::Actor` contains the Evaluate and Pain subscriptions and the Crystallize, Homeostasis, Decay, Propose, Challenge and BlastRadius timers. The host generates subscriptions for the other job runners.
 - The host and catalog address the same queues using the `lex.synapse` and `synapse` exchanges. Signal and Pain use the shared `task` exchange. Only `report`, `gaia_summary` and `gaia_reflection` are deferred model tools.
-- The five models in `Legion::Data::Model::Synapse` cover routes, mutations, signals, proposals and challenges. Keep existing [migrations](lib/legion/extensions/synapse/data/migrations) intact. Tests use in-memory SQLite.
+- The five models in `Legion::Extensions::Synapse::Data::Model` cover routes, mutations, signals, proposals and challenges. Keep existing [migrations](lib/legion/extensions/synapse/data/migrations) intact. Tests use in-memory SQLite.
 - The [settings loader](lib/legion/extensions/synapse/settings.rb) registers defaults under `extensions.synapse`. It also serves standalone confidence scoring before a database connects.
 
 ## Runner and client operations

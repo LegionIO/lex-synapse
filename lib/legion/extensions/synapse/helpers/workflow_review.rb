@@ -28,7 +28,7 @@ module Legion
           # A held completion carries no grade. A correlated failure can still
           # settle that review, without reopening any scored delivery.
           def self.signals_awaiting_failure(**)
-            Legion::Data::Model::Synapse::SynapseSignal.unscored.or(
+            Legion::Extensions::Synapse::Data::Model::SynapseSignal.unscored.or(
               downstream_outcome:  'unverified',
               target_runner_class: Legion::Extensions::Synapse::Helpers::RelationshipWrapper::REVIEW_TARGET,
               target_function:     Legion::Extensions::Synapse::Helpers::RelationshipWrapper::REVIEW_FUNCTION
@@ -162,8 +162,8 @@ module Legion
             failure = { tasks[:status] => %w[task.failed task.exception], signals[:downstream_outcome] => 'failed' }
             held = { tasks[:status] => %w[task.completed task.failed], signals[:downstream_outcome] => 'unverified',
                      Sequel[:relationships][:relationship_type] => Legion::Extensions::Synapse::Helpers::TechnicalCanary::TYPE }
-            changed = Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: signals[:synapse_id])
-                                                                   .where(Sequel[:synapse_mutations][:created_at] >= signals[:created_at])
+            changed = Legion::Extensions::Synapse::Data::Model::SynapseMutation.where(synapse_id: signals[:synapse_id])
+                                                                               .where(Sequel[:synapse_mutations][:created_at] >= signals[:created_at])
             rows = repository_scope(rows: deliveries, repository: repository, tenant_id: tenant_id)
             rows.where(tasks[:tenant_id] => tenant_id).where(Sequel.|(success, failure, held))
                 .exclude(changed.exists)
@@ -231,13 +231,13 @@ module Legion
           def workflow_proposals(synapse_id:, tenant_id:, repository: nil, **)
             proposals = Sequel[:synapse_proposals]
             signals = Sequel[:synapse_signals]
-            candidates = Legion::Data::Model::Synapse::SynapseProposal.join(:synapse_signals, id: proposals[:signal_id])
-                                                                      .join(:tasks, id: signals[:task_id])
-                                                                      .where(proposals[:synapse_id]     => synapse_id,
-                                                                             signals[:synapse_id]       => synapse_id,
-                                                                             proposals[:proposal_type]  => 'workflow_review',
-                                                                             Sequel[:tasks][:tenant_id] => tenant_id)
-                                                                      .select_all(:synapse_proposals)
+            candidates = Legion::Extensions::Synapse::Data::Model::SynapseProposal.join(:synapse_signals, id: proposals[:signal_id])
+                                                                                  .join(:tasks, id: signals[:task_id])
+                                                                                  .where(proposals[:synapse_id]     => synapse_id,
+                                                                                         signals[:synapse_id]       => synapse_id,
+                                                                                         proposals[:proposal_type]  => 'workflow_review',
+                                                                                         Sequel[:tasks][:tenant_id] => tenant_id)
+                                                                                  .select_all(:synapse_proposals)
             repository_scope(rows: candidates, repository: repository, tenant_id: tenant_id)
           end
 
@@ -339,7 +339,7 @@ module Legion
             tasks = Sequel[:tasks]
             parents = Sequel[:parents]
             parent_scope = Sequel.|({ tasks[:tenant_id] => parents[:tenant_id] }, { tasks[:tenant_id] => nil, parents[:tenant_id] => nil })
-            Legion::Data::Model::Synapse::SynapseSignal
+            Legion::Extensions::Synapse::Data::Model::SynapseSignal
               .join(:tasks, id: signals[:task_id])
               .join(Sequel.as(:tasks, :parents), id: tasks[:parent_id])
               .join(:synapses, id: signals[:synapse_id])
@@ -357,7 +357,7 @@ module Legion
             edges = Sequel[:relationships]
             tasks = Sequel[:tasks]
             target = Sequel[:target]
-            model = Legion::Data::Model::Synapse::SynapseSignal
+            model = Legion::Extensions::Synapse::Data::Model::SynapseSignal
             observed = model.instant(value: signals[:created_at])
             task_pairs
               .where(signals[:created_at] >= model.instant(value: @now - @policy[:window_seconds]))
