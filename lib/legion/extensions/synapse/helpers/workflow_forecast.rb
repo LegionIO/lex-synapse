@@ -82,9 +82,12 @@ module Legion
             rows = rows.where(signals[:id] => signal_id) if signal_id
 
             after_signal_id = @inputs.fetch(:through_signal_id)
+            last_signal_id = rows.max(signals[:id])
             page_limit = settings[:workflow_review][:history_limit]
-            loop do
-              page = rows.where(signals[:id] > after_signal_id).order(signals[:id]).limit(page_limit).all
+            # New arrivals belong to the next pass, even when their observation
+            # timestamp falls inside this review's existing time window.
+            while last_signal_id && after_signal_id < last_signal_id
+              page = rows.where(signals[:id] > after_signal_id).where(signals[:id] <= last_signal_id).order(signals[:id]).limit(page_limit).all
               break if page.empty?
 
               eligible = page.find { |row| @review.valid_key?(row: row) }

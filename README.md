@@ -424,6 +424,8 @@ uninterrupted failure streak. It uses the next independent completed delivery
 on the same route version to grade that prediction. A success disproves it.
 A failure confirms it. A skipped, cancelled or repeated task has no effect.
 New forecasts require both the parent and child to arrive after the prediction.
+Each scan stops at the newest eligible signal ID present when it begins.
+Deliveries arriving during the scan remain available to the next pass.
 
 Late children of earlier parents can end one streak and begin another before
 either question has an independent answer. In 0.4.54 and later, a delivery

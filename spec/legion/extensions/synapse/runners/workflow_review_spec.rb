@@ -1584,6 +1584,30 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
     end
   end
 
+  it 'leaves deliveries arriving during a forecast scan for the next pass' do
+    2.times { failure }
+    commit_review(job: review, result: assess)
+    client.run_challenge_cycle
+    held = delivery(route: workflow, status: 'task.completed')
+    held[:signal].update(evaluation_key: nil)
+    inspector = Legion::Extensions::Synapse::Helpers::WorkflowReview.new
+    arrived = nil
+    allow(inspector).to receive(:valid_key?).and_wrap_original do |method, row:|
+      if row[:signal_id] == held[:signal].id && arrived.nil?
+        arrived = delivery(route: workflow, status: 'task.completed')
+        arrived[:signal].update(created_at: held[:signal].created_at)
+      end
+      method.call(row: row)
+    end
+    forecast = Legion::Extensions::Synapse::Helpers::WorkflowForecast.new(review: inspector, proposal: proposals.first.values)
+
+    expect(forecast.resolve).to be_falsey
+    expect(arrived).not_to be_nil
+    expect(verdicts.first.outcome).to be_nil
+    expect(forecast.resolve).to be(true)
+    expect(verdicts.first.outcome).to eq('incorrect')
+  end
+
   it 'rolls back both the receipt and grade if delivery is withdrawn while the challenge is being claimed' do
     2.times { failure }
     commit_review(job: review, result: assess)

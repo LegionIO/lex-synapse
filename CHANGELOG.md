@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.57] - 2026-12-31
+### Fixed
+- Bound each workflow forecast scan to its initial signal ID boundary. Concurrent arrivals remain eligible for the next pass without extending the current scan.
+
 ## [0.4.56] - 2026-12-26
 ### Fixed
 - Return plain proposal and workflow forecast data across runner and helper boundaries instead of live Sequel records.
