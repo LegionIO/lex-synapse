@@ -11,6 +11,23 @@ require 'legion/settings'
 require_relative 'support/database'
 require_relative 'support/events'
 
+# The optional host records these declarations before discovering runner methods.
+unless defined?(Legion::Extensions::Definitions)
+  module Legion
+    module Extensions
+      module Definitions
+        def definition(name, **metadata)
+          (@definitions ||= {})[name] = metadata
+        end
+
+        def definition_for(name)
+          @definitions.fetch(name)
+        end
+      end
+    end
+  end
+end
+
 unless defined?(Legion::Extensions::Helpers::Lex)
   module Legion
     module Extensions

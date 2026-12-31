@@ -1,11 +1,16 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+
 module Legion
   module Extensions
     module Synapse
       module Actor
         class Pain < Legion::Extensions::Actors::Subscription
+          include Legion::Logging::Helper
+
           def runner_function
+            log.debug('subscription selected handle_pain')
             'handle_pain'
           end
 

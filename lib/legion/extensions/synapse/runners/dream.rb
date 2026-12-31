@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+
 require 'legion/extensions/synapse/data'
 require 'legion/extensions/synapse/helpers/confidence'
 
@@ -8,9 +10,11 @@ module Legion
     module Synapse
       module Runners
         module Dream
+          include Legion::Logging::Helper
           include Legion::Settings::Helper
 
           def dream_replay(synapse_id: nil, **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             synapses = if synapse_id
                          s = Legion::Data::Model::Synapse::Synapse[synapse_id]
                          s ? [s] : []
@@ -18,8 +22,11 @@ module Legion
                          Legion::Data::Model::Synapse::Synapse.where { version > 1 }.all
                        end
 
+            log.debug { "dream_replay synapse_id=#{synapse_id} candidates=#{synapses.size}" }
             replays = synapses.map { |s| replay_mutations(s) }
 
+            elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
+            log.info("dream_replay replayed=#{replays.size} duration_ms=#{elapsed}")
             {
               success: true,
               replays: replays,
@@ -28,9 +35,14 @@ module Legion
           end
 
           def dream_simulate(synapse_id:, mutation_type:, changes:, **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
-            return { success: false, error: 'synapse not found' } unless synapse
+            unless synapse
+              log.warn("#{__method__} rejected synapse_id=#{synapse_id} reason=not_found")
+              return { success: false, error: 'synapse not found' }
+            end
 
+            log.debug { "dream_simulate synapse_id=#{synapse_id} mutation_type=#{mutation_type}" }
             before = snapshot_state(synapse)
             simulated = apply_simulated_changes(before, mutation_type, changes)
             simulated_confidence = Legion::Extensions::Synapse::Helpers::Confidence.adjust(
@@ -39,6 +51,9 @@ module Legion
             )
             simulated_mode = Legion::Extensions::Synapse::Helpers::Confidence.autonomy_mode(confidence: simulated_confidence)
 
+            elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
+            log.info("dream_simulate synapse_id=#{synapse_id} confidence=#{simulated_confidence} mode=#{simulated_mode} " \
+                     "recommendation=#{simulated_confidence > synapse.confidence ? :apply : :skip} duration_ms=#{elapsed}")
             {
               success:              true,
               synapse_id:           synapse.id,

@@ -9,6 +9,23 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::Confidence do
       { id: format('%064x', index), order: index, matched: matched, success: success }
     end
 
+    it 'reports verified votes and duration while preserving the caller log context' do
+      logger = described_class.log
+      expect(logger).to receive(:debug) do |&diagnostic|
+        expect(diagnostic.call).to match(/reported_benefit window_limit=\d+ related_weight=/)
+      end
+      expect(logger).to receive(:info) do |message|
+        expect(message).to match(/reported_benefit reports=1 same_topic=1 helpful=1 declined=false estimate=0.666667 duration_ms=\d+/)
+        expect(Legion::Logging::Helper.current_log_method).to eq('work_review')
+      end
+      previous = Legion::Logging::Helper.current_log_method
+      result = described_class.with_log_context(:work_review) do
+        described_class.reported_benefit(reports: [report(index: 1)])
+      end
+      expect(result).to include(reports: 1, helpful: 1)
+      expect(Legion::Logging::Helper.current_log_method).to eq(previous)
+    end
+
     it 'starts neutral without reports, regardless of technical completions' do
       neutral = { estimate: 0.5, reports: 0, same_topic: 0, helpful: 0, declined: false }
       expect(described_class.reported_benefit(reports: [], trace_id: 1)).to eq(neutral)

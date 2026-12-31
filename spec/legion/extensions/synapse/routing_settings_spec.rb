@@ -49,7 +49,7 @@ RSpec.describe Legion::Extensions::Synapse, 'routing settings' do
     overrides = { routing_strategy: 'weighted', crystallize: { emergence_threshold: 2 } }
     Legion::Settings.with_overlay(extensions: { synapse: overrides }) do
       expect(synapse.routing_strategy).to eq('weighted')
-      wrapped = Legion::Extensions::Synapse::Helpers::RelationshipWrapper.wrap({ id: 99, trigger_function_id: 1, function_id: 2 })
+      wrapped = Legion::Extensions::Synapse::Helpers::RelationshipWrapper.wrap(relationship: { id: 99, trigger_function_id: 1, function_id: 2 })
       expect(wrapped.routing_strategy).to eq('weighted')
       expect(client.crystallize(signal_pairs: [{ source_function_id: 8, target_function_id: 9, count: 2 }])[:count]).to eq(1)
       entry = { content_type: 'synapse_pattern', confidence: 0.8, content: { source_function_id: 10, target_function_id: 11 } }
@@ -81,13 +81,13 @@ RSpec.describe Legion::Extensions::Synapse, 'routing settings' do
     end
   end
 
-  it 'uses the measured window and configurable spike, drought and smoothing values' do
+  it 'allows immediate spikes at zero duration and uses the configured window, drought and smoothing values' do
     synapse.update(baseline_throughput: 1.0)
     quiet = client.create(source_function_id: 8, target_function_id: 9)
     quiet.update(baseline_throughput: 1.0)
     Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id)
     Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id, created_at: Time.now - 45)
-    homeostasis = { window_seconds: 30, spike_multiplier: 1.5, spike_duration_seconds: 30, drought_multiplier: 0.5, baseline_alpha: 1.0 }
+    homeostasis = { window_seconds: 30, spike_multiplier: 1.5, spike_duration_seconds: 0, drought_multiplier: 0.5, baseline_alpha: 1.0 }
     Legion::Settings.with_overlay(extensions: { synapse: { homeostasis: homeostasis } }) do
       expect(Legion::Extensions::Synapse::Actor::Homeostasis.allocate.action).to eq(spikes: 1, droughts: 1, updated: 2)
       expect(synapse.refresh.baseline_throughput).to eq(2.0)
@@ -136,6 +136,11 @@ RSpec.describe Legion::Extensions::Synapse, 'routing settings' do
       expect(client.challenge_proposal(proposal_id: proposal.id)[:decision]).to eq('auto_accepted')
       expect(proposal.refresh.impact_score).to eq(0)
       expect(client.apply_proposal(proposal_id: proposal.id)[:success]).to be(true)
+      expect(client.resolve_challenge_outcomes(proposal_id: proposal.id)).to include(error: 'insufficient signals')
+      2.times do |index|
+        Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id, passed_attention: true,
+                                                           transform_success: index.zero?, created_at: Time.now)
+      end
       expect(client.resolve_challenge_outcomes(proposal_id: proposal.id)).to include(success_rate: 0.5, resolved: 1)
       expect(client.challenges(proposal_id: proposal.id).first.outcome).to eq('correct')
     end

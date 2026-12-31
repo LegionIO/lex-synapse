@@ -31,6 +31,9 @@ module Legion
 
           def self.signature_schema(args:, **)
             parameters = args.is_a?(String) ? Legion::JSON.load(args) : args
+            # Lex registration stores names mapped to parameter kinds. Older
+            # entries retain the [kind, name] pairs from Method#parameters.
+            parameters = parameters.map { |name, kind| [kind, name] } if parameters.is_a?(Hash)
             return {} unless parameters.is_a?(Array) && parameters.all?(Array)
 
             keywords = parameters.select { |kind, name| %w[key keyreq].include?(kind.to_s) && name }

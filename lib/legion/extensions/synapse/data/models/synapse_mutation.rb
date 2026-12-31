@@ -8,6 +8,12 @@ module Legion
       module Synapse
         class SynapseMutation < Sequel::Model
           many_to_one :synapse, class: 'Legion::Data::Model::Synapse::Synapse', key: :synapse_id
+
+          def self.instant(value:, **)
+            return value if value.nil? || db.database_type != :postgres
+
+            Sequel.cast(value, :timestamptz)
+          end
         end
       end
     end

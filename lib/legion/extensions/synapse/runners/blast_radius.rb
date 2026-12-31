@@ -19,9 +19,14 @@ module Legion
           TIER_LOW      = 'LOW'
 
           def compute(**)
-            return { success: false, error: 'data unavailable' } unless data_connected?
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
+            unless data_connected?
+              log.warn('compute blast radius skipped reason=data_unavailable')
+              return { success: false, error: 'data unavailable' }
+            end
 
             synapses = Legion::Data::Model::Synapse::Synapse.where(status: 'active').all
+            log.debug { "compute blast radius active=#{synapses.size}" }
             return { success: true, updated: 0, skipped: 0 } if synapses.empty?
 
             graph = build_graph(synapses)
@@ -48,11 +53,14 @@ module Legion
               skipped += 1
             end
 
+            elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
+            log.info("compute blast radius updated=#{updated} skipped=#{skipped} duration_ms=#{elapsed}")
             { success: true, updated: updated, skipped: skipped }
           end
 
           def blast_tier(synapse_id:, **)
             synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
+            log.debug { "blast_tier synapse_id=#{synapse_id} tier=#{synapse&.blast_radius}" }
             return nil unless synapse
 
             synapse.blast_radius
@@ -61,12 +69,15 @@ module Legion
           def blast_multiplier_for(blast_radius_tier)
             tier = blast_radius_tier.to_s.upcase
             key = [TIER_LOW, TIER_MED, TIER_HIGH, TIER_CRITICAL].include?(tier) ? tier.downcase.to_sym : :unknown
+            log.debug { "blast_multiplier_for tier=#{tier} selected=#{key}" }
             settings[:blast_radius][:multipliers][key]
           end
 
           def requires_llm_review?(blast_radius_tier)
             tier = blast_radius_tier.to_s.upcase
-            [TIER_HIGH, TIER_CRITICAL].include?(tier)
+            required = [TIER_HIGH, TIER_CRITICAL].include?(tier)
+            log.debug { "requires_llm_review tier=#{tier} required=#{required}" }
+            required
           end
 
           private

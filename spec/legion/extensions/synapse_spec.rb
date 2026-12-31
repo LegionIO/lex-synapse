@@ -20,10 +20,11 @@ RSpec.describe Legion::Extensions::Synapse do
       next unless runner.respond_to?(:mcp_tools?) && runner.mcp_tools?
 
       expect(runner.methods(false)).not_to include(:mcp_tools?)
-      runner.public_instance_methods(false)
+      runner.public_instance_methods(false).select { |job| runner.definition_for(job).fetch(:mcp_exposed) }
     end
 
     expect(exposed.flatten).to contain_exactly(:report, :gaia_summary, :gaia_reflection)
+    expect(Legion::Extensions::Synapse::Runners::GaiaReport.definition_for(:review_workflow)).to include(remote_invocable: true, mcp_exposed: false)
   end
 
   it 'keeps the local human reports out of runner, task and tool catalogs' do

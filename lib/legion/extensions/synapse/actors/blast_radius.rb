@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+
 require 'legion/extensions/synapse/runners/blast_radius'
 
 module Legion
@@ -7,6 +9,7 @@ module Legion
     module Synapse
       module Actor
         class BlastRadius < Legion::Extensions::Actors::Every
+          include Legion::Logging::Helper
           include Legion::Extensions::Synapse::Runners::BlastRadius
 
           def runner_class = self.class
@@ -18,9 +21,11 @@ module Legion
           def time
             interval = settings[:blast_radius][:interval_seconds]
             unless interval.is_a?(Numeric) && interval.real? && interval.finite? && interval.positive?
+              log.warn("compute invalid interval_seconds=#{interval}")
               raise ArgumentError, 'extensions.synapse.blast_radius.interval_seconds must be positive'
             end
 
+            log.debug { "compute interval_seconds=#{interval}" }
             interval
           end
 

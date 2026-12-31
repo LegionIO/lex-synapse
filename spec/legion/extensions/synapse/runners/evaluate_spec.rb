@@ -33,6 +33,25 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Evaluate do
   end
 
   describe '#evaluate' do
+    it 'reports evaluation and timing without claiming a downstream outcome' do
+      expect(evaluator.log).to receive(:info).with(
+        /evaluate synapse_id=#{synapse.id} signal_id=\d+ mode=transform passed=true transformed=false success=true duration_ms=\d+/
+      )
+      evaluation = evaluator.evaluate(synapse_id: synapse.id)
+      signal = Legion::Data::Model::Synapse::SynapseSignal[evaluation.fetch(:signal_id)]
+      expect(signal.downstream_outcome).to be_nil
+    end
+
+    it 'warns on a missing conditioner without creating a signal or changing the response' do
+      synapse.update(attention: '{"field":"value"}')
+      allow(evaluator.log).to receive(:debug)
+      expect(evaluator.log).to receive(:warn).with(/evaluate unavailable mode=transform reason=conditioner unavailable/)
+      expect(evaluator.log).not_to receive(:info)
+      result = evaluator.evaluate(synapse_id: synapse.id)
+      expect(result).to include(success: false, passed: false, error: 'conditioner unavailable')
+      expect(result).not_to have_key(:signal_id)
+    end
+
     context 'at capability thresholds' do
       { 0.3 => :filter, 0.6 => :transform, 0.8 => :autonomous }.each do |confidence, mode|
         it "reports #{mode} at #{confidence} while enforcing attention" do
@@ -95,7 +114,8 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Evaluate do
       end
 
       it 'does not credit or penalize a configured transform without a transformer' do
-        synapse.update(transform: '{"template":"hello"}', confidence: 0.85)
+        synapse.update(transform: '{"template":"hello","engine":"llm"}', confidence: 0.85)
+        expect(evaluator.log).not_to receive(:unknown)
         result = evaluator.evaluate(synapse_id: synapse.id, payload: { a: 1 })
 
         expect(result).to include(success: false, passed: true, transformed: false, result: { a: 1 })
@@ -115,7 +135,8 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Evaluate do
       end
 
       it 'does not require a transformer when confidence does not permit transforming' do
-        synapse.update(transform: '{"template":"hello"}', confidence: 0.5)
+        synapse.update(transform: '{"template":"hello","engine":"llm"}', confidence: 0.5)
+        expect(evaluator.log).not_to receive(:unknown)
         result = evaluator.evaluate(synapse_id: synapse.id, payload: { a: 1 })
 
         expect(result).to include(success: true, passed: true, transformed: false, result: { a: 1 })
@@ -192,9 +213,27 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Evaluate do
       end
 
       it 'returns transformed result' do
+        expect(evaluator.log).not_to receive(:unknown)
         result = evaluator.evaluate(synapse_id: synapse.id, payload: { a: 1 }, transformer_client: transformer_client)
         expect(result[:result]).to eq({ transformed: true })
         expect(result[:transformed]).to be true
+      end
+
+      it 'announces an explicit LLM transform with byte and field counts before dispatch' do
+        synapse.update(transform: '{"transformation":"café","engine":"llm"}')
+        expect(evaluator.log).to receive(:unknown).with(
+          "action=gaia_llm_call source=lex-synapse operation=run_transform api=transform input_bytes=5 synapse_id=#{synapse.id} payload_fields=1"
+        ).once.ordered
+        expect(transformer_client).to receive(:transform).with(hash_including(engine: :llm, transformation: 'café')).once.ordered
+                                                         .and_return(success: true, result: {})
+
+        evaluator.evaluate(synapse_id: synapse.id, payload: { details: 'private' }, transformer_client: transformer_client)
+      end
+
+      it 'keeps static templates out of the LLM log' do
+        synapse.update(transform: '{"template":"hello","engine":"static"}')
+        expect(evaluator.log).not_to receive(:unknown)
+        evaluator.evaluate(synapse_id: synapse.id, transformer_client: transformer_client)
       end
 
       it 'returns success true' do

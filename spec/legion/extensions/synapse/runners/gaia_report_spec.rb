@@ -19,6 +19,8 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport do
   end
 
   after(:each) do
+    Legion::Data::Model::Synapse::SynapseSignal.each(&:delete)
+    Legion::Data::Model::Synapse::SynapseProposal.each(&:delete)
     Legion::Data::Model::Synapse::SynapseMutation.each(&:delete)
     Legion::Data::Model::Synapse::Synapse.each(&:delete)
   end
@@ -162,7 +164,46 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport do
   end
 
   describe '#gaia_reflection' do
+    it 'bounds the shared workflow evidence and separates pending, filtered and confirmed deliveries' do
+      route = make_synapse(status: 'active', confidence: 0.8)
+      model = Legion::Data::Model::Synapse::SynapseSignal
+      model.create(synapse_id: route.id, downstream_outcome: 'success', created_at: Time.now - 7200)
+      model.create(synapse_id: route.id, passed_attention: false, transform_success: false)
+      model.create(synapse_id: route.id, passed_attention: true, transform_success: false)
+      model.create(synapse_id: route.id, task_id: 17, target_runner_class: 'Target', target_function: 'save', transform_success: true)
+      model.create(synapse_id: route.id, task_id: 18, target_runner_class: 'Target', target_function: 'save', downstream_outcome: 'failed')
+      review = Legion::Data::Model::Synapse::SynapseProposal.create(
+        synapse_id: route.id, status: 'pending', trigger: 'proactive', proposal_type: 'route_change', challenge_state: 'review_only'
+      )
+      report = reporter.gaia_reflection
+      expect(report[:workflow_outcomes_1h]).to contain_exactly(
+        { synapse_id: route.id, runner: 'Target', function: 'save', signals: 2, outcomes: { pending: 1, failed: 1 } },
+        { synapse_id: route.id, signals: 2, outcomes: { filtered: 1, transform_failed: 1 } }
+      )
+      expect(report[:pending_reviews].first).to include(id: review.id, synapse_id: route.id, proposal_type: 'route_change')
+      Legion::Settings.with_overlay(extensions: { synapse: { proposals: { routing_sample_limit: 1 } } }) do
+        expect(reporter.gaia_reflection[:workflow_outcomes_1h].first[:outcomes]).to eq(failed: 1)
+      end
+      Legion::Settings.with_overlay(extensions: { synapse: { proposals: { routing_sample_limit: 0 } } }) do
+        expect(reporter.gaia_reflection).to include(workflow_outcomes_1h: [], pending_reviews: [])
+      end
+    end
+
     let(:synapse) { make_synapse }
+
+    it 'never transfers outcome counts between different destinations on the same synapse' do
+      model = Legion::Data::Model::Synapse::SynapseSignal
+      model.create(synapse_id: synapse.id, task_id: 31, target_runner_class: 'Source', target_function: 'apply', downstream_outcome: 'success')
+      model.create(synapse_id: synapse.id, task_id: 32, target_runner_class: 'Other', target_function: 'apply', downstream_outcome: 'failed')
+      model.create(synapse_id: synapse.id, task_id: 33, target_runner_class: 'Other', target_function: 'retry')
+      model.create(synapse_id: synapse.id, downstream_outcome: 'failed')
+      expect(reporter.gaia_reflection[:workflow_outcomes_1h]).to contain_exactly(
+        { synapse_id: synapse.id, runner: 'Source', function: 'apply', signals: 1, outcomes: { success: 1 } },
+        { synapse_id: synapse.id, runner: 'Other', function: 'apply', signals: 1, outcomes: { failed: 1 } },
+        { synapse_id: synapse.id, runner: 'Other', function: 'retry', signals: 1, outcomes: { pending: 1 } },
+        { synapse_id: synapse.id, signals: 1, outcomes: { failed: 1 } }
+      )
+    end
 
     it 'returns success true' do
       result = reporter.gaia_reflection
@@ -226,6 +267,12 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport do
         expect(result[:mutation_triggers]['manual']).to eq(2)
         expect(result[:mutation_triggers]['gaia']).to eq(1)
       end
+    end
+  end
+  describe '#review_workflow' do
+    it 'requires task and parent lineage identifiers' do
+      expect { reporter.review_workflow(status: 'ready') }.to raise_error(ArgumentError, /task_id/)
+      expect { reporter.review_workflow(status: 'ready', task_id: 1) }.to raise_error(ArgumentError, /parent_id/)
     end
   end
 end

@@ -1,7 +1,10 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+
 require 'legion/data/model'
 require 'legion/extensions/synapse/helpers/confidence'
+require 'legion/extensions/synapse/helpers/relationship_wrapper'
 require 'legion/extensions/synapse/data'
 
 module Legion
@@ -9,11 +12,15 @@ module Legion
     module Synapse
       module Runners
         module Crystallize
+          include Legion::Logging::Helper
           include Legion::Settings::Helper
 
           def crystallize(signal_pairs: nil, threshold: settings[:crystallize][:emergence_threshold], **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
+            recover_task_outcomes if signal_pairs.nil?
+            created = signal_pairs.nil? ? enroll_relationships : []
             signal_pairs ||= observed_task_pairs
-            created = []
+            log.debug { "crystallize threshold=#{threshold}" }
 
             signal_pairs.each do |pair|
               next if pair[:count] < threshold
@@ -30,10 +37,51 @@ module Legion
               created << { id: synapse.id, source: pair[:source_function_id], target: pair[:target_function_id] }
             end
 
+            elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
+            if created.empty?
+              log.debug { "crystallize no new relationships duration_ms=#{elapsed}" }
+            else
+              log.info("crystallize created=#{created.size} threshold=#{threshold} duration_ms=#{elapsed}")
+            end
             { success: true, created: created, count: created.size }
           end
 
           private
+
+          def recover_task_outcomes
+            limit = settings[:crystallize][:outcome_recovery_limit]
+            raise ArgumentError, 'extensions.synapse.crystallize.outcome_recovery_limit must be a nonnegative integer' unless limit.is_a?(Integer) && limit >= 0
+            return if limit.zero?
+
+            # Standalone clients may not have the host's task and function tables.
+            return unless (%w[task function runner] - Array(Legion::Data::Models.loaded_models)).empty?
+
+            require 'legion/extensions/synapse/integration'
+            Legion::Extensions::Synapse::Integration.recover_outcomes(limit: limit)
+          end
+
+          def enroll_relationships
+            ids = settings[:crystallize][:relationship_ids]
+            unless ids.is_a?(Array) && ids.all? { |id| id.is_a?(Integer) && id.positive? }
+              raise ArgumentError, 'extensions.synapse.crystallize.relationship_ids must contain positive integers'
+            end
+            return [] if ids.empty?
+
+            pending = ids.uniq - Legion::Data::Model::Synapse::Synapse.where(relationship_id: ids).select_map(:relationship_id)
+            return [] if pending.empty?
+
+            pending.filter_map do |id|
+              result = Legion::Extensions::Synapse::Helpers::RelationshipWrapper.enroll(relationship_id: id)
+              unless result[:success]
+                log.warn("crystallize skipped relationship_id=#{id} reason=#{result[:reason]}")
+                next
+              end
+              next unless result[:created]
+
+              log.info("crystallize enrolled relationship_id=#{id} synapse_id=#{result[:synapse_id]}")
+              { id: result[:synapse_id], source: result[:source_function_id], target: result[:target_function_id] }
+            end
+          end
 
           def observed_task_pairs
             # Standalone clients may supply explicit pairs without loading the host task history.

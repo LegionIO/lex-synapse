@@ -96,11 +96,11 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Pain do
       expect(result[:consecutive_failures]).to eq(1)
     end
 
-    it 'ignores pending evaluations when counting downstream failures' do
-      2.times do
+    it 'ignores pending and neutral evaluations when counting downstream failures' do
+      [nil, 'skipped'].each do |outcome|
         handler.handle_pain(synapse_id: synapse.id)
         Legion::Data::Model::Synapse::SynapseSignal.create(
-          synapse_id: synapse.id, passed_attention: true, transform_success: true
+          synapse_id: synapse.id, passed_attention: true, transform_success: true, downstream_outcome: outcome
         )
       end
 

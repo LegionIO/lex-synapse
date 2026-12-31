@@ -2,6 +2,7 @@
 
 require 'spec_helper'
 require 'legion/extensions/synapse/integration'
+require 'legion/extensions/synapse/helpers/relationship_wrapper'
 
 RSpec.describe Legion::Extensions::Synapse::Integration do
   let(:client) { Legion::Extensions::Synapse::Client.new }
@@ -17,6 +18,89 @@ RSpec.describe Legion::Extensions::Synapse::Integration do
 
   it 'leaves unwrapped relationships to tasker' do
     expect(described_class.evaluate_relationship(relationship_id: 999, payload: {})).to eq(wrapped: false)
+  end
+
+  context 'when the host changes the active extension set' do
+    let(:target) { { task_id: 456, runner_class: 'Example::Target', function: 'consume' } }
+    let(:signal) do
+      synapse
+      result = described_class.evaluate_relationship(relationship_id: 123, payload: {}, evaluation_key: 'original')
+      described_class.attach_task(signal_id: result.fetch(:signal_id), **target)
+      Legion::Data::Model::Synapse::SynapseSignal[result[:signal_id]]
+    end
+
+    before do
+      allow(Legion::Extensions).to receive(:dispatch_allowed_for_runner?).with(Legion::Extensions::Synapse::Runners::Evaluate).and_return(true)
+      allow(described_class).to receive(:data_connection).and_return(DB)
+      signal
+    end
+
+    def assert_dormant
+      expect(described_class.evaluate_relationship(relationship_id: 123, payload: {})).to eq(wrapped: false)
+      expect(described_class.evaluate_relationship(relationship_id: 123, payload: {}, evaluation_key: 'inactive')).to eq(wrapped: false, allowed: false)
+      expect(described_class.evaluate_relationship(relationship_id: 123, payload: {}, review_task: {})).to eq(wrapped: false, allowed: false)
+      expect(described_class.record_outcome(**target, outcome: :success)).to eq(recorded: 0)
+      expect(described_class.recover_outcomes(limit: 5)).to eq(recorded: 0)
+      expect { described_class.attach_task(signal_id: signal.id, **target) }.to raise_error(Sequel::Error, /inactive/)
+      expect(signal.refresh.downstream_outcome).to be_nil
+      expect(synapse.refresh.confidence).to eq(0.7)
+      expect(Legion::Data::Model::Synapse::SynapseSignal.count).to eq(1)
+    end
+
+    it 'ignores an unrelated completion after a role change without consulting the old store' do
+      allow(Legion::Extensions).to receive(:dispatch_allowed_for_runner?).and_return(false)
+      expect(described_class).not_to receive(:data_connection)
+      Legion::Events.emit('task.completed', **target)
+      assert_dormant
+    end
+
+    it 'honors a disabled extension even while the host still has a dispatchable handle' do
+      Legion::Settings.with_overlay(extensions: { synapse: { enabled: false } }) { assert_dormant }
+      expect(described_class.record_outcome(**target, outcome: :success)).to eq(recorded: 1)
+      expect(described_class.record_outcome(**target, outcome: :success)).to eq(recorded: 0)
+      expect(synapse.refresh.confidence).to eq(0.72)
+    end
+
+    it 'does not bypass an enrolled route or touch stale signals during a database rebind' do
+      other = Sequel.sqlite
+      allow(described_class).to receive(:data_connection).and_return(other)
+      expect { described_class.evaluate_relationship(relationship_id: 123, payload: {}) }.to raise_error(Sequel::Error, /connection/)
+      expect { described_class.record_outcome(**target, outcome: :success) }.to raise_error(Sequel::Error, /connection/)
+      expect { described_class.recover_outcomes(limit: 5) }.to raise_error(Sequel::Error, /connection/)
+      expect { described_class.attach_task(signal_id: signal.id, **target) }.to raise_error(Sequel::Error, /connection/)
+      expect(signal.refresh.downstream_outcome).to be_nil
+      expect(synapse.refresh.confidence).to eq(0.7)
+    ensure
+      other&.disconnect
+    end
+  end
+
+  it 'never evaluates an unrelated observing route when the relationship ID is missing' do
+    client.create(source_function_id: 1, target_function_id: 2, origin: 'emergent')
+    expect(described_class.evaluate_relationship(relationship_id: nil, payload: {})).to eq(wrapped: false)
+    expect(Legion::Data::Model::Synapse::SynapseSignal.count).to be_zero
+  end
+
+  it 'retains a legacy caller’s prepared results and arguments when the new metadata is omitted' do
+    rule = { all: [{ fact: 'results.label', operator: 'equal', value: 'ready' }] }
+    synapse.update(attention: Legion::JSON.dump(rule), transform: Legion::JSON.dump({ engine: 'jsonpath', template: '$.args' }))
+    payload = { results: { label: 'ready' }, args: { value: 7 } }
+    expect(described_class.evaluate_relationship(relationship_id: 123, payload: payload)).to include(allowed: true, result: { value: 7 })
+    expect(described_class.evaluate_relationship(relationship_id: 123, payload: payload, original_args: {})).to include(allowed: false)
+  end
+
+  it 'evaluates real Tasker results and original arguments through the conditioner and transformer' do
+    conditions = { all: [{ fact: 'results.label', operator: 'equal', value: 'warehouse' },
+                         { fact: 'function_args.scheduled', operator: 'equal', value: true }] }
+    Legion::Extensions::Synapse::Helpers::RelationshipWrapper.wrap(
+      relationship: { id: 12, trigger_id: 13, action_id: 14, conditions: Legion::JSON.dump(conditions),
+                      transformation: '$.results.record', engine: 'jsonpath' }
+    )
+    payload = { label: 'warehouse', record: { id: 9 } }.freeze
+    result = described_class.evaluate_relationship(relationship_id: 12, payload: payload, original_args: { scheduled: true })
+    expect(result).to include(wrapped: true, allowed: true, transformed: true, result: { id: 9 })
+    denied = described_class.evaluate_relationship(relationship_id: 12, payload: payload, original_args: { scheduled: false })
+    expect(denied).to include(wrapped: true, allowed: false, transformed: false)
   end
 
   it 'evaluates a wrapped relationship and correlates its signal with a child task' do
@@ -131,6 +215,21 @@ RSpec.describe Legion::Extensions::Synapse::Integration do
 
     expect(synapse.refresh.confidence).to eq(0.2)
     expect(synapse.consecutive_successes).to eq(1)
+  end
+
+  it 'preserves the original unkeyed confidence eligibility across a neutral result and later completion' do
+    [0.25, 0.7].each_with_index do |score, task_id|
+      synapse.update(confidence: score, consecutive_successes: 0)
+      evaluation = client.evaluate(synapse_id: synapse.id)
+      target = { task_id: task_id, runner_class: 'Example::Target', function: 'consume' }
+      described_class.attach_task(signal_id: evaluation.fetch(:signal_id), **target)
+      before = synapse.refresh.confidence
+      Legion::Events.emit('task.skipped', **target)
+      expect(synapse.refresh.confidence).to eq(before)
+      2.times { Legion::Events.emit('task.completed', **target) }
+      expect(synapse.refresh.confidence).to be_within(1e-8).of(score + 0.02)
+      expect(synapse.consecutive_successes).to eq(1)
+    end
   end
 
   it 'credits observed work using current confidence and streak when its result arrives' do

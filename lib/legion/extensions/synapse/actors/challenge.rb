@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+
 require 'legion/extensions/transformer/client'
 
 require 'legion/extensions/synapse/runners/challenge'
@@ -9,6 +11,7 @@ module Legion
     module Synapse
       module Actor
         class Challenge < Legion::Extensions::Actors::Every
+          include Legion::Logging::Helper
           include Legion::Extensions::Synapse::Runners::Challenge
 
           def args
@@ -24,9 +27,11 @@ module Legion
           def time
             interval = settings[:challenge][:interval_seconds]
             unless interval.is_a?(Numeric) && interval.real? && interval.finite? && interval.positive?
+              log.warn("run_challenge_cycle invalid interval_seconds=#{interval}")
               raise ArgumentError, 'extensions.synapse.challenge.interval_seconds must be positive'
             end
 
+            log.debug { "run_challenge_cycle interval_seconds=#{interval}" }
             interval
           end
 

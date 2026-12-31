@@ -97,6 +97,15 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::Confidence, 'native confide
     expect(described_class.adjust_persisted(synapse: synapse, event: :failure)).to eq(0.0)
   end
 
+  it 'keeps a real boundary at transform after two penalties without promoting a lower score' do
+    adjusted = 2.times.reduce(0.7) { |score, _| described_class.adjust(confidence: score, event: :failure) }
+    2.times { described_class.adjust_persisted(synapse: synapse, event: :failure) }
+    expect(synapse.refresh.confidence).to eq(0.6)
+    expect(adjusted).to eq(0.6)
+    expect(described_class.autonomy_mode(confidence: adjusted)).to eq(:transform)
+    expect(described_class.autonomy_mode(confidence: 0.6.prev_float)).to eq(:filter)
+  end
+
   it 'uses the same hourly factor during scheduled decay and standalone simulation' do
     start = Time.local(2026, 11, 18, 12)
     synapse.update(created_at: start, confidence: 0.8)

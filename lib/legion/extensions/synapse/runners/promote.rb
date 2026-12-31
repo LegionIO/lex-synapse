@@ -12,12 +12,17 @@ module Legion
           include Legion::Extensions::Synapse::Helpers::Knowledge
 
           def promote(synapse_id: nil, apollo_client: nil, publish: settings[:knowledge][:publish], **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             candidates = find_promotable(synapse_id: synapse_id)
             entries = candidates.map { |synapse| build_knowledge_entry(synapse) }
             result = { success: true, candidates: entries, candidate_count: entries.size, promoted: [], submitted: [], errors: [] }
+            log.debug { "promote candidates=#{entries.size} publish=#{publish}" }
             if publish == true && !entries.empty?
               provider = knowledge_provider(client: apollo_client)
-              return result.merge(success: false, count: 0, error: 'Apollo unavailable') unless provider
+              unless provider
+                log.warn("promote skipped candidates=#{entries.size} reason=apollo_unavailable")
+                return result.merge(success: false, count: 0, error: 'Apollo unavailable')
+              end
 
               entries.each do |entry|
                 response = publish_pattern(provider: provider, entry: entry)
@@ -32,7 +37,13 @@ module Legion
                 end
               end
             end
-            result.merge(success: result[:errors].empty?, count: result[:promoted].size)
+            elapsed = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started).round(3)
+            errors = result[:errors].size
+            promoted = result[:promoted].size
+            log.warn("promote unconfirmed count=#{errors}") if errors.positive?
+            log.info("promote publish=#{publish} candidates=#{entries.size} promoted=#{promoted} " \
+                     "submitted=#{result[:submitted].size} errors=#{errors} duration_ms=#{elapsed}")
+            result.merge(success: errors.zero?, count: promoted)
           end
 
           private
