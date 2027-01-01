@@ -388,6 +388,11 @@ After the Host extracts its legacy command, callers using
 `require 'legion/workflow/gaia_review'` receive the same Synapse-owned workflow
 policy. The compatibility entry leaves an already loaded Host definition intact.
 
+An owner enable records the full native Loader install receipt alongside the
+observation binding. JSON status and history preserve that exact receipt for a
+future supported rollback; older routes without an owner-captured receipt report
+it as unavailable rather than reconstructing graph history.
+
 ```ruby
 report = client.workflow_reviews(since: Time.now - 3600, limit: 5)
 report[:checks]     # recurring failures with the route and failing task IDs

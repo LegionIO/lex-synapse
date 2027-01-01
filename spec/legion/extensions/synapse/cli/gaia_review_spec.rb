@@ -37,6 +37,19 @@ RSpec.describe Legion::Extensions::Synapse::CLI::GaiaReview do
     end
   end
 
+  it 'renders the exact stored install receipt through trailing status JSON' do
+    receipt = { success: true, adopted_before: [{ before: { id: 41 }, after: { id: 41, chain_id: 2 } }] }
+    policy = instance_double(Legion::Extensions::Synapse::Workflow::GaiaReview,
+                             call: { success: true, status: :enabled, install_receipt: receipt })
+    formatter = instance_double(Legion::CLI::Output::Formatter, json_mode: true)
+    allow(Legion::Extensions::Synapse::Workflow::GaiaReview).to receive(:new).and_return(policy)
+    allow(Legion::Data::Models).to receive(:loaded_models).and_return(%w[extension runner function relationship task chain])
+    expect(Legion::CLI::Output::Formatter).to receive(:new).with(json: true, color: anything).and_return(formatter)
+    expect(formatter).to receive(:json).with(include(install_receipt: receipt))
+
+    described_class.start(%w[status --json])
+  end
+
   it 'keeps explicit enable IDs while parsing a dry run read-only' do
     policy = instance_double(Legion::Extensions::Synapse::Workflow::GaiaReview, call: { success: true, status: :proposed })
     allow(Legion::Extensions::Synapse::Workflow::GaiaReview).to receive(:new).and_return(policy)

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.65] - 2027-01-01
+### Added
+- Persist and return the complete actual Loader install receipt, including `adopted_before`, from the Synapse owner enable/history result for future reversible workflow conversions. Historical routes without an owner-captured receipt remain unavailable rather than reconstructed.
+
 ## [0.4.64] - 2027-01-01
 ### Fixed
 - Expose the Synapse-owned GAIA review workflow as first-class status, history, enable and disable Thor subcommands, preserving the legacy `gaia-review` method and its dry-run conversion controls after Host extraction.

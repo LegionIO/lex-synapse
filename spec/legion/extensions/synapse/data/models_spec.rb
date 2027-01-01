@@ -35,6 +35,7 @@ RSpec.describe 'Synapse data models' do
       abort 'existing identity changed' unless signal.id == 73 && signal.synapse.id == 41 && signal.synapse.confidence == 0.7
       abort 'existing occurrence changed' unless signal.evaluation_key == 'retained-occurrence'
       abort 'legacy route acquired a binding' unless signal.synapse.observation_binding.nil?
+      abort 'legacy route acquired an install receipt' unless signal.synapse.install_receipt.nil?
       abort 'legacy namespace retained' if defined?(Legion::Data::Model::Synapse)
     RUBY
     stdout, stderr, status = Open3.capture3(RbConfig.ruby, '-Ilib', '-e', script)
@@ -58,6 +59,10 @@ RSpec.describe 'Synapse data models' do
       expect(File.exist?(File.join(migrations_dir, '003_create_synapse_signals.rb'))).to be true
     end
 
+    it 'has migration 015_add_install_receipt.rb' do
+      expect(File.exist?(File.join(migrations_dir, '015_add_install_receipt.rb'))).to be true
+    end
+
     it 'migration 001 is valid Ruby' do
       path = File.join(migrations_dir, '001_create_synapses.rb')
       expect { RubyVM::InstructionSequence.compile_file(path) }.not_to raise_error
@@ -70,6 +75,11 @@ RSpec.describe 'Synapse data models' do
 
     it 'migration 003 is valid Ruby' do
       path = File.join(migrations_dir, '003_create_synapse_signals.rb')
+      expect { RubyVM::InstructionSequence.compile_file(path) }.not_to raise_error
+    end
+
+    it 'migration 015 is valid Ruby' do
+      path = File.join(migrations_dir, '015_add_install_receipt.rb')
       expect { RubyVM::InstructionSequence.compile_file(path) }.not_to raise_error
     end
   end
@@ -94,6 +104,10 @@ RSpec.describe 'Synapse data models' do
 
     it 'leaves observation binding nullable for existing unconverted routes' do
       expect(DB.schema(:synapses).to_h.fetch(:observation_binding)).to include(type: :string, allow_null: true, default: nil)
+    end
+
+    it 'leaves install receipt nullable for historical routes' do
+      expect(DB.schema(:synapses).to_h.fetch(:install_receipt)).to include(type: :string, allow_null: true, default: nil)
     end
 
     it 'synapse_mutations has expected columns' do

@@ -161,21 +161,24 @@ module Legion
           end
 
           def reconcile(source:, target:, row:, client:)
-            route = client.relationship_status(relationship_id: row.id, include_disabled: true) if row
-            if route && route[:success] != true && !(@write || (@dry_run && @mode == :enable))
-              raise Conflict, "Cannot validate the Synapse route (#{route[:reason]})"
+            route_status = client.relationship_status(relationship_id: row.id, include_disabled: true) if row
+            if route_status && route_status[:success] != true && !(@write || (@dry_run && @mode == :enable))
+              raise Conflict, "Cannot validate the Synapse route (#{route_status[:reason]})"
             end
 
-            action = requested_change(row: row, enrolled: route&.dig(:enrolled))
+            action = requested_change(row: row, enrolled: route_status&.dig(:enrolled))
             if row
-              binding = Legion::Extensions::Synapse::Helpers::RelationshipWrapper.observation_binding(synapse:          route_record(row: row),
-                                                                                                      include_disabled: true)
+              route = route_record(row: row)
+              wrapper = Legion::Extensions::Synapse::Helpers::RelationshipWrapper
+              binding = wrapper.observation_binding(synapse: route, include_disabled: true)
+              install_receipt = wrapper.install_receipt(synapse: route)
             end
             {
-              success: true, name: NAME, status: workflow_status(row: row, route: route), action: action, changed: false, dry_run: @dry_run,
-              trigger_id: source, action_id: target, relationship_id: row&.id, synapse_id: route&.dig(:synapse_id),
+              success: true, name: NAME, status: workflow_status(row: row, route: route_status), action: action, changed: false, dry_run: @dry_run,
+              trigger_id: source, action_id: target, relationship_id: row&.id, synapse_id: route_status&.dig(:synapse_id),
               after_task_id: binding ? binding[:after_task_id] : activation_boundary(row: row), chain_id: row&.[](:chain_id),
-              definition_digest: binding&.[](:definition_digest), prior_revision: binding&.[](:revision), conflicts: []
+              definition_digest: binding&.[](:definition_digest), prior_revision: binding&.[](:revision),
+              install_receipt: install_receipt, install_receipt_available: !install_receipt.nil?, conflicts: []
             }
           end
 
@@ -186,6 +189,9 @@ module Legion
             end
             if @mode == :enable && !Legion::Extensions::Synapse::Data::Model::Synapse.columns.include?(:observation_binding)
               raise Conflict, 'The Synapse observation binding migration is unavailable'
+            end
+            if @mode == :enable && !Legion::Extensions::Synapse::Data::Model::Synapse.columns.include?(:install_receipt)
+              raise Conflict, 'The Synapse install receipt migration is unavailable'
             end
 
             loader = workflow_loader
@@ -425,7 +431,7 @@ module Legion
             # The activation boundary is catalog-wide. A history read may expose
             # only review tasks verified for this host's configured tenant.
             summary = result.slice(:success, :name, :status, :relationship_id, :synapse_id, :changed, :eligible_workflow_count,
-                                   :chain_id, :definition_digest, :prior_revision, :conflicts)
+                                   :chain_id, :definition_digest, :prior_revision, :install_receipt, :install_receipt_available, :conflicts)
             unless result[:status] == :enabled
               evidence = result[:status] == :disabled ? :disabled : :not_enrolled
               return summary.merge(evidence: evidence, review_count: 0, challenge_count: 0, reviews: [], challenges: [])
