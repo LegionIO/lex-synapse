@@ -33,27 +33,27 @@ module Legion
 
           def report(synapse_id:, **)
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
-            synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
+            synapse = Legion::Extensions::Synapse::Data::Model::Synapse[synapse_id]
             unless synapse
               log.warn("#{__method__} rejected synapse_id=#{synapse_id} reason=not_found")
               return { success: false, error: 'synapse not found' }
             end
 
             log.debug { "report synapse_id=#{synapse.id} status=#{synapse.status} version=#{synapse.version}" }
-            signals = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id)
-            window_start = Legion::Data::Model::Synapse::SynapseSignal.instant(value: Time.now - 86_400)
+            signals = Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: synapse.id)
+            window_start = Legion::Extensions::Synapse::Data::Model::SynapseSignal.instant(value: Time.now - 86_400)
             recent_signals = signals.where { created_at >= window_start }
 
             counts = recent_signals.group_and_count(:downstream_outcome).to_hash(:downstream_outcome, :count)
             total_recent = counts.values.sum
             successful = counts.fetch('success', 0)
             failed = counts.fetch('failed', 0)
-            neutral = Legion::Data::Model::Synapse::SynapseSignal::NEUTRAL_OUTCOMES.sum(counts.fetch('unverified', 0)) { |kind| counts.fetch(kind, 0) }
+            neutral = Legion::Extensions::Synapse::Data::Model::SynapseSignal::NEUTRAL_OUTCOMES.sum(counts.fetch('unverified', 0)) { |kind| counts.fetch(kind, 0) }
             completed = successful + failed
             unresolved = total_recent - completed - neutral
             success_rate = completed.positive? ? (successful.to_f / completed).round(4) : nil
 
-            last_mutation = Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).order(Sequel.desc(:id)).first
+            last_mutation = Legion::Extensions::Synapse::Data::Model::SynapseMutation.where(synapse_id: synapse.id).order(Sequel.desc(:id)).first
 
             summary = {
               success:                  true,

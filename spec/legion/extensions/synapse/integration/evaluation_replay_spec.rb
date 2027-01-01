@@ -6,7 +6,7 @@ require 'legion/extensions/synapse/integration'
 RSpec.describe Legion::Extensions::Synapse::Integration, 'Tasker result replay' do
   let(:client) { Legion::Extensions::Synapse::Client.new }
   let(:synapse) { client.create(source_function_id: 31, target_function_id: 32, relationship_id: 6) }
-  let(:signals) { Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id) }
+  let(:signals) { Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: synapse.id) }
   let(:key) { 'task:14:relationship:6:child:0' }
   let(:destination) { { task_id: 456, runner_class: 'Example::Target', function: 'consume' } }
 

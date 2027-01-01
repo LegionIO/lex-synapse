@@ -55,7 +55,7 @@ module Legion
           end
 
           def propose(finding:, tenant_id:)
-            model = Legion::Data::Model::Synapse::Synapse
+            model = Legion::Extensions::Synapse::Data::Model::Synapse
             options = model.db.database_type == :sqlite ? { mode: :immediate } : {}
             model.db.transaction(savepoint: true, **options) do
               route = model.where(id: finding[:synapse_id], relationship_id: finding[:relationship_id], version: finding[:version],
@@ -63,20 +63,20 @@ module Legion
               next false unless route
               next false if @review.prior_review(entry: finding, tenant_id: tenant_id)
 
-              signal_id = Legion::Data::Model::Synapse::SynapseSignal.max(:id)
+              signal_id = Legion::Extensions::Synapse::Data::Model::SynapseSignal.max(:id)
               # A late signal or another child of an existing parent is not
               # independent work initiated after this forecast.
               task_id = Legion::Data::Model::Task.where(tenant_id: tenant_id).max(:id)
               inputs = finding.merge(tenant_id: tenant_id, through_signal_id: signal_id, after_task_id: task_id)
               next false unless @review.issuing_review?(inputs: inputs)
 
-              proposal = Legion::Data::Model::Synapse::SynapseProposal.create(
+              proposal = Legion::Extensions::Synapse::Data::Model::SynapseProposal.create(
                 synapse_id: route.id, signal_id: finding[:episode_signal_id], proposal_type: 'workflow_review',
                 trigger: 'proactive', status: 'pending', challenge_state: 'review_only',
                 inputs: json_dump(inputs), output: json_dump(Legion::Extensions::Synapse::Helpers::WorkflowForecast.question),
                 rationale: "#{finding[:failures]} consecutive failures. Check the next completed delivery on this route."
               )
-              Legion::Data::Model::Synapse::SynapseChallenge.create(
+              Legion::Extensions::Synapse::Data::Model::SynapseChallenge.create(
                 proposal_id: proposal.id, challenger_type: 'workflow', challenger_confidence: nil, verdict: 'support',
                 reasoning: 'The failure streak predicts another failure. A successful delivery disproves it.'
               )
@@ -86,8 +86,8 @@ module Legion
           end
 
           def resolve(limit:)
-            pending = Legion::Data::Model::Synapse::SynapseChallenge.where(challenger_type: 'workflow', outcome: nil).select(:proposal_id)
-            proposals = Legion::Data::Model::Synapse::SynapseProposal.where(
+            pending = Legion::Extensions::Synapse::Data::Model::SynapseChallenge.where(challenger_type: 'workflow', outcome: nil).select(:proposal_id)
+            proposals = Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(
               id: pending, status: 'pending', challenge_state: 'review_only', proposal_type: 'workflow_review'
             ).order(Sequel.asc(:next_review_at, nulls: :first), :id).limit(limit + 1).all
             resolved = 0
@@ -98,8 +98,8 @@ module Legion
               elsif proposals.size > limit
                 # Only rotate a page when older unanswered questions would
                 # otherwise prevent newer deliveries from being reviewed.
-                Legion::Data::Model::Synapse::SynapseProposal.where(id: proposal.id, status: 'pending', next_review_at: proposal.next_review_at)
-                                                             .update(next_review_at: Time.now + settings[:challenge][:interval_seconds])
+                Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(id: proposal.id, status: 'pending', next_review_at: proposal.next_review_at)
+                                                                         .update(next_review_at: Time.now + settings[:challenge][:interval_seconds])
               end
             end
             resolved

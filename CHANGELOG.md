@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.4.62] - 2027-01-01
+### Fixed
+- Require the published legion-data task idempotency API used to verify native observed children, so unsupported older Data releases cannot load the observer path.
+
+## [0.4.61] - 2027-01-01
+### Added
+- Transfer the GAIA workflow review command to Synapse's host CLI registration. Keep the legacy Host command binding dormant until coordinated extraction; status, history and dry-run read shared Data without writes, while explicit enable and disable use the native Loader and writable shared Data.
+
+## [0.4.60] - 2027-01-01
+### Fixed
+- Rotate each worker's bounded missing-observation scan through a fixed task boundary so older unavailable evidence cannot starve later work. Revisit held rows on the next pass and reset read progress when the Data connection changes, without persisting a checkpoint or changing outcome eligibility.
+
+## [0.4.59] - 2027-01-01
+### Added
+- Add a nullable observation binding for future coordinated conversion, retaining the native Loader definition digest separately from its stored graph revision. Legacy routes remain unbound.
+- Preview existing relationship conversions without graph or enrollment writes. Preserve their IDs, declared and mutation-proven rules, scope and cutoff; report unsupported native adoption instead of creating a replacement.
+- Observe genuine bound tasks through the existing listener and bounded recovery. Preserve existing signals and attachments, validate saved native attempts and child keys, and leave ambiguous legacy overlap unassessed without adding locks, transaction modes or retries.
+- Add the owned review policy using normal native workflow operations and actual committed receipts. Standalone clients retain their existing behavior without a runtime `legionio` dependency.
+
+## [0.4.58] - 2026-12-31
+### Fixed
+- Restore the framework's extension-local model namespace, `Legion::Extensions::Synapse::Data::Model`, and remove the custom model namespace selector. Update Synapse callers and associations together while preserving the existing tables, IDs, migrations and operation interfaces.
+- Direct Ruby model references must use the extension-local constants instead of `Legion::Data::Model::Synapse::*`; no aliases retain the former names.
+
 ## [0.4.57] - 2026-12-31
 ### Fixed
 - Bound each workflow forecast scan to its initial signal ID boundary. Concurrent arrivals remain eligible for the next pass without extending the current scan.

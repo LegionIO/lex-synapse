@@ -6,8 +6,8 @@ require 'legion/extensions/synapse/client'
 
 RSpec.describe Legion::Extensions::Synapse::Actor::Decay, 'PostgreSQL time' do
   let(:actor) { described_class.allocate }
-  let(:routes) { Legion::Data::Model::Synapse::Synapse }
-  let(:signals) { Legion::Data::Model::Synapse::SynapseSignal }
+  let(:routes) { Legion::Extensions::Synapse::Data::Model::Synapse }
+  let(:signals) { Legion::Extensions::Synapse::Data::Model::SynapseSignal }
 
   context 'when generating the route query' do
     let(:postgres) { Sequel.mock(host: :postgres, server_version: 140_000, numrows: 1) }

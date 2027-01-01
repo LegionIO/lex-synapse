@@ -19,7 +19,7 @@ module Legion
 
           def handle_pain(synapse_id:, task_id: nil, signal_id: nil, **)
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
-            synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
+            synapse = Legion::Extensions::Synapse::Data::Model::Synapse[synapse_id]
             unless synapse
               log.warn("#{__method__} rejected synapse_id=#{synapse_id} reason=not_found")
               return { success: false, error: 'synapse not found' }
@@ -86,7 +86,7 @@ module Legion
             return {} unless task_id || signal_id
 
             match = signal_id ? { id: signal_id } : { task_id: task_id }
-            signals = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).where(match).limit(2).all
+            signals = Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: synapse.id).where(match).limit(2).all
             return { success: false, error: 'task requires one correlated evaluation signal' } unless signals.one?
 
             signal = signals.first
@@ -97,13 +97,21 @@ module Legion
 
           def record_failure(synapse:, task_id:, signal_id:)
             synapse.db.transaction do
+              overlap = Legion::Extensions::Synapse::Data::Model::SynapseSignal.observation_overlap?(
+                synapse_id: synapse.id, task_id: task_id, signal_id: signal_id
+              )
               if signal_id
                 changed = Legion::Extensions::Synapse::Helpers::WorkflowReview.signals_awaiting_failure
                                                                               .where(id: signal_id, synapse_id: synapse.id, task_id: task_id)
                                                                               .update(downstream_outcome: 'failed', success_credit_pending: false)
                 next if changed.zero?
+
+                if overlap
+                  log.warn("observation outcome unassessed signal_id=#{signal_id} task_id=#{task_id} reason=legacy_overlap")
+                  next
+                end
               else
-                Legion::Data::Model::Synapse::SynapseSignal.create(
+                Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
                   synapse_id: synapse.id, passed_attention: true, transform_success: true, downstream_outcome: 'failed'
                 )
               end
@@ -114,11 +122,11 @@ module Legion
           def count_consecutive_failures(synapse:, limit:)
             return 0 unless limit.positive?
 
-            recent = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id)
-                                                                .where(downstream_outcome: Legion::Extensions::Synapse::Helpers::Confidence::VALID_OUTCOMES)
-                                                                .order(Sequel.desc(:id))
-                                                                .limit(limit)
-                                                                .all
+            recent = Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: synapse.id)
+                                                                            .where(downstream_outcome: Legion::Extensions::Synapse::Helpers::Confidence::VALID_OUTCOMES)
+                                                                            .order(Sequel.desc(:id))
+                                                                            .limit(limit)
+                                                                            .all
             recent.take_while { |s| s.downstream_outcome == 'failed' }.size
           end
 
@@ -127,11 +135,11 @@ module Legion
             window = pain[:dampening_window_seconds]
             return false unless window.positive?
 
-            window_start = Legion::Data::Model::Synapse::SynapseSignal.instant(value: Time.now - window)
-            recent = Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id)
-                                                                .where(downstream_outcome: 'failed')
-                                                                .where { created_at >= window_start }
-                                                                .count
+            window_start = Legion::Extensions::Synapse::Data::Model::SynapseSignal.instant(value: Time.now - window)
+            recent = Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: synapse.id)
+                                                                            .where(downstream_outcome: 'failed')
+                                                                            .where { created_at >= window_start }
+                                                                            .count
             # Stored baselines are in signals per minute.
             baseline_signals = [synapse.baseline_throughput * window / 60.0, pain[:minimum_baseline_signals]].max
             recent > (baseline_signals * pain[:dampening_multiplier])

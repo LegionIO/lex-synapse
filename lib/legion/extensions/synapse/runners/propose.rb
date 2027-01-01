@@ -65,7 +65,7 @@ module Legion
 
             all_proposals = []
 
-            Legion::Data::Model::Synapse::Synapse.where(status: 'active').order(:id).all.each do |synapse|
+            Legion::Extensions::Synapse::Data::Model::Synapse.where(status: 'active').order(:id).all.each do |synapse|
               break if all_proposals.size >= max_per_run
               next unless Legion::Extensions::Synapse::Helpers::Confidence.can_self_modify?(confidence: synapse.confidence)
               next if Legion::Extensions::Synapse::Helpers::RelationshipWrapper.fixed_route?(synapse: synapse.values)
@@ -202,13 +202,13 @@ module Legion
           end
 
           def transform_attempts(synapse:, limit:)
-            Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id, passed_attention: true)
-                                                       .reverse_order(:id).limit(limit).select_map(:transform_success)
+            Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: synapse.id, passed_attention: true)
+                                                                   .reverse_order(:id).limit(limit).select_map(:transform_success)
           end
 
           def completed_outcomes(synapse:, limit:)
-            Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id, downstream_outcome: %w[success failed])
-                                                       .reverse_order(:id).limit(limit).select_map(:downstream_outcome)
+            Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: synapse.id, downstream_outcome: %w[success failed])
+                                                                   .reverse_order(:id).limit(limit).select_map(:downstream_outcome)
           end
 
           def analyze_routing(synapse)
@@ -234,7 +234,7 @@ module Legion
           def dedup_exists?(synapse_id, proposal_type, trigger)
             window = settings[:proposals][:dedup_window_hours]
             cutoff = Time.now - (window * 3600)
-            Legion::Data::Model::Synapse::SynapseProposal.where(
+            Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(
               synapse_id: synapse_id, proposal_type: proposal_type,
               trigger: trigger, status: 'pending'
             ).where { created_at >= cutoff }.any?
@@ -247,7 +247,7 @@ module Legion
             # rule through a subsequent low-impact conflict check.
             review_only ||= trigger == 'proactive' || !concrete_rule?(type: proposal_type, candidate: Legion::JSON.load(output))
             review_only ||= Legion::Extensions::Synapse::Helpers::RelationshipWrapper.rule_change_blocked?(synapse: synapse.values, type: proposal_type)
-            proposal = Legion::Data::Model::Synapse::SynapseProposal.create(
+            proposal = Legion::Extensions::Synapse::Data::Model::SynapseProposal.create(
               synapse_id:      synapse.id,
               signal_id:       signal_id,
               proposal_type:   proposal_type,

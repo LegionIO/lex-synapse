@@ -24,6 +24,8 @@ RSpec.describe Legion::Extensions::Synapse, 'settings registration' do
         Legion::Settings.load(config_file: file.path, force: true)
         require 'legion/extensions/synapse/helpers/confidence'
         require 'legion/extensions/synapse/client'
+        require 'legion/extensions/synapse'
+        abort 'standalone client loaded the host CLI' if defined?(Legion::CLI)
         confidence = Legion::Extensions::Synapse::Helpers::Confidence
         proposals = Legion::Extensions::Synapse::Helpers::Proposals
         client = Legion::Extensions::Synapse::Client.new

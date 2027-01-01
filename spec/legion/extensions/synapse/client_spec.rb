@@ -7,10 +7,10 @@ RSpec.describe Legion::Extensions::Synapse::Client do
   subject(:client) { described_class.new }
 
   after(:each) do
-    Legion::Data::Model::Synapse::SynapseSignal.each(&:delete)
-    Legion::Data::Model::Synapse::SynapseMutation.each(&:delete)
-    Legion::Data::Model::Synapse::SynapseProposal.each(&:delete)
-    Legion::Data::Model::Synapse::Synapse.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::SynapseSignal.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::SynapseMutation.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::SynapseProposal.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::Synapse.each(&:delete)
   end
 
   describe '#initialize' do
@@ -83,7 +83,7 @@ RSpec.describe Legion::Extensions::Synapse::Client do
 
   describe '#evaluate' do
     let(:synapse) do
-      Legion::Data::Model::Synapse::Synapse.create(
+      Legion::Extensions::Synapse::Data::Model::Synapse.create(
         routing_strategy:    'direct',
         confidence:          0.7,
         baseline_throughput: 1.0,
@@ -127,7 +127,7 @@ RSpec.describe Legion::Extensions::Synapse::Client do
 
   describe '#handle_pain' do
     let(:synapse) do
-      Legion::Data::Model::Synapse::Synapse.create(
+      Legion::Extensions::Synapse::Data::Model::Synapse.create(
         routing_strategy:    'direct',
         confidence:          0.7,
         baseline_throughput: 1.0,
@@ -167,7 +167,7 @@ RSpec.describe Legion::Extensions::Synapse::Client do
 
   describe '#mutate' do
     let(:synapse) do
-      Legion::Data::Model::Synapse::Synapse.create(
+      Legion::Extensions::Synapse::Data::Model::Synapse.create(
         routing_strategy:    'direct',
         confidence:          0.7,
         baseline_throughput: 1.0,
@@ -186,7 +186,7 @@ RSpec.describe Legion::Extensions::Synapse::Client do
 
   describe '#revert' do
     let(:synapse) do
-      Legion::Data::Model::Synapse::Synapse.create(
+      Legion::Extensions::Synapse::Data::Model::Synapse.create(
         routing_strategy:    'direct',
         confidence:          0.7,
         baseline_throughput: 1.0,
@@ -208,7 +208,7 @@ RSpec.describe Legion::Extensions::Synapse::Client do
 
   describe '#report' do
     let(:synapse) do
-      Legion::Data::Model::Synapse::Synapse.create(
+      Legion::Extensions::Synapse::Data::Model::Synapse.create(
         routing_strategy:    'direct',
         confidence:          0.7,
         baseline_throughput: 1.0,
@@ -230,11 +230,11 @@ RSpec.describe Legion::Extensions::Synapse::Client do
 
     before do
       synapse.update(confidence: 0.85)
-      Legion::Data::Model::Synapse::SynapseProposal.create(
+      Legion::Extensions::Synapse::Data::Model::SynapseProposal.create(
         synapse_id: synapse.id, proposal_type: 'llm_transform', trigger: 'reactive',
         status: 'pending', inputs: '{}', output: '{}', rationale: 'test'
       )
-      Legion::Data::Model::Synapse::SynapseProposal.create(
+      Legion::Extensions::Synapse::Data::Model::SynapseProposal.create(
         synapse_id: synapse.id, proposal_type: 'attention_mutation', trigger: 'proactive',
         status: 'approved', inputs: '{}', output: '{}', rationale: 'test2'
       )
@@ -260,7 +260,7 @@ RSpec.describe Legion::Extensions::Synapse::Client do
   describe '#review_proposal' do
     let!(:synapse) { client.create(source_function_id: 1, target_function_id: 2) }
     let!(:proposal) do
-      Legion::Data::Model::Synapse::SynapseProposal.create(
+      Legion::Extensions::Synapse::Data::Model::SynapseProposal.create(
         synapse_id: synapse.id, proposal_type: 'llm_transform', trigger: 'reactive',
         status: 'pending', inputs: '{}', output: '{}', rationale: 'test'
       )

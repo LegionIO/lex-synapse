@@ -33,7 +33,7 @@ RSpec.describe Legion::Extensions::Synapse::Integration, 'distributed task outco
   end
 
   after do
-    Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse.id).delete
+    Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: synapse.id).delete
     synapse.delete
     DB.drop_table(:tasks, :functions, :runners)
   end
@@ -42,7 +42,7 @@ RSpec.describe Legion::Extensions::Synapse::Integration, 'distributed task outco
     task = Legion::Data::Model::Task.create(relationship_id: relationship_id, function_id: function_id, status: status)
     result = described_class.evaluate_relationship(relationship_id: synapse.relationship_id, payload: {}, evaluation_key: "task:#{task.id}")
     described_class.attach_task(signal_id: result.fetch(:signal_id), task_id: task.id, runner_class: runner, function: method)
-    Legion::Data::Model::Synapse::SynapseSignal[result.fetch(:signal_id)]
+    Legion::Extensions::Synapse::Data::Model::SynapseSignal[result.fetch(:signal_id)]
   end
 
   it 'reconciles only matched final tasks and shares the claim with late host events' do

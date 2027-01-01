@@ -1,13 +1,44 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'open3'
 
 RSpec.describe 'Synapse data models' do
-  it 'gives the extension builder the canonical namespace for all migrated models' do
-    expect(Legion::Extensions::Synapse::Data.models_class).to equal(Legion::Data::Model::Synapse)
-    expect(Legion::Data::Model::Synapse.constants(false)).to contain_exactly(
+  it 'keeps every migrated model under the conventional extension namespace' do
+    expect(Legion::Extensions::Synapse::Data.singleton_methods(false)).not_to include(:models_class)
+    expect(Legion::Extensions::Synapse::Data::Model.constants(false)).to contain_exactly(
       :Synapse, :SynapseSignal, :SynapseMutation, :SynapseProposal, :SynapseChallenge
     )
+  end
+
+  it 'loads existing tables and identities lazily without a custom namespace selector' do
+    script = <<~RUBY
+      require 'legion/extensions/synapse/data'
+      models = Legion::Extensions::Synapse::Data::Model
+      tables = { Synapse: :synapses, SynapseSignal: :synapse_signals, SynapseMutation: :synapse_mutations,
+                 SynapseProposal: :synapse_proposals, SynapseChallenge: :synapse_challenges }
+      abort 'models initialized before connection' unless tables.keys.all? { |name| models.autoload?(name) }
+      abort 'legacy namespace retained' if defined?(Legion::Data::Model::Synapse)
+      require 'sequel'
+      db = Sequel.sqlite
+      Sequel.extension :migration
+      Sequel::Migrator.run(db, 'lib/legion/extensions/synapse/data/migrations', target: 13)
+      Sequel::Model.db = db
+      synapse_id = db[:synapses].insert(id: 41, confidence: 0.7)
+      signal_id = db[:synapse_signals].insert(id: 73, synapse_id: synapse_id, evaluation_key: 'retained-occurrence')
+      Sequel::Migrator.run(db, 'lib/legion/extensions/synapse/data/migrations')
+      tables.each do |name, table|
+        model = models.const_get(name, false)
+        abort 'table binding changed' unless model.table_name == table && model.db.equal?(db) && model.primary_key == :id
+      end
+      signal = models::SynapseSignal[signal_id]
+      abort 'existing identity changed' unless signal.id == 73 && signal.synapse.id == 41 && signal.synapse.confidence == 0.7
+      abort 'existing occurrence changed' unless signal.evaluation_key == 'retained-occurrence'
+      abort 'legacy route acquired a binding' unless signal.synapse.observation_binding.nil?
+      abort 'legacy namespace retained' if defined?(Legion::Data::Model::Synapse)
+    RUBY
+    stdout, stderr, status = Open3.capture3(RbConfig.ruby, '-Ilib', '-e', script)
+    expect(status.success?).to be(true), "#{stdout}#{stderr}"
   end
 
   describe 'migration files' do
@@ -61,6 +92,10 @@ RSpec.describe 'Synapse data models' do
       expect(cols).to include(:id, :routing_strategy, :confidence, :status, :origin, :version, :created_at)
     end
 
+    it 'leaves observation binding nullable for existing unconverted routes' do
+      expect(DB.schema(:synapses).to_h.fetch(:observation_binding)).to include(type: :string, allow_null: true, default: nil)
+    end
+
     it 'synapse_mutations has expected columns' do
       cols = DB.schema(:synapse_mutations).map { |c| c[0] }
       expect(cols).to include(:id, :synapse_id, :version, :mutation_type, :trigger, :created_at)
@@ -72,9 +107,9 @@ RSpec.describe 'Synapse data models' do
     end
   end
 
-  describe Legion::Data::Model::Synapse::Synapse do
+  describe Legion::Extensions::Synapse::Data::Model::Synapse do
     it 'is defined' do
-      expect(defined?(Legion::Data::Model::Synapse::Synapse)).to eq('constant')
+      expect(defined?(Legion::Extensions::Synapse::Data::Model::Synapse)).to eq('constant')
     end
 
     it 'is a Sequel::Model subclass' do
@@ -135,9 +170,9 @@ RSpec.describe 'Synapse data models' do
     end
   end
 
-  describe Legion::Data::Model::Synapse::SynapseMutation do
+  describe Legion::Extensions::Synapse::Data::Model::SynapseMutation do
     let(:synapse) do
-      Legion::Data::Model::Synapse::Synapse.create(
+      Legion::Extensions::Synapse::Data::Model::Synapse.create(
         routing_strategy:    'weighted',
         confidence:          0.6,
         baseline_throughput: 0.0,
@@ -151,7 +186,7 @@ RSpec.describe 'Synapse data models' do
     after { synapse.delete }
 
     it 'is defined' do
-      expect(defined?(Legion::Data::Model::Synapse::SynapseMutation)).to eq('constant')
+      expect(defined?(Legion::Extensions::Synapse::Data::Model::SynapseMutation)).to eq('constant')
     end
 
     it 'is a Sequel::Model subclass' do
@@ -201,9 +236,9 @@ RSpec.describe 'Synapse data models' do
     end
   end
 
-  describe Legion::Data::Model::Synapse::SynapseSignal do
+  describe Legion::Extensions::Synapse::Data::Model::SynapseSignal do
     let(:synapse) do
-      Legion::Data::Model::Synapse::Synapse.create(
+      Legion::Extensions::Synapse::Data::Model::Synapse.create(
         routing_strategy:    'direct',
         confidence:          0.8,
         baseline_throughput: 2.0,
@@ -217,7 +252,7 @@ RSpec.describe 'Synapse data models' do
     after { synapse.delete }
 
     it 'is defined' do
-      expect(defined?(Legion::Data::Model::Synapse::SynapseSignal)).to eq('constant')
+      expect(defined?(Legion::Extensions::Synapse::Data::Model::SynapseSignal)).to eq('constant')
     end
 
     it 'is a Sequel::Model subclass' do
@@ -264,9 +299,9 @@ RSpec.describe 'Synapse data models' do
     end
   end
 
-  describe Legion::Data::Model::Synapse::SynapseProposal do
+  describe Legion::Extensions::Synapse::Data::Model::SynapseProposal do
     let(:synapse) do
-      Legion::Data::Model::Synapse::Synapse.create(
+      Legion::Extensions::Synapse::Data::Model::Synapse.create(
         routing_strategy: 'direct', confidence: 0.85, baseline_throughput: 1.0,
         origin: 'explicit', status: 'active', version: 1, created_at: Time.now
       )
@@ -275,7 +310,7 @@ RSpec.describe 'Synapse data models' do
     after { synapse.delete }
 
     it 'is defined' do
-      expect(defined?(Legion::Data::Model::Synapse::SynapseProposal)).to eq('constant')
+      expect(defined?(Legion::Extensions::Synapse::Data::Model::SynapseProposal)).to eq('constant')
     end
 
     it 'is a Sequel::Model subclass' do

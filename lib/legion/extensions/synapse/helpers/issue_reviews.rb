@@ -113,14 +113,14 @@ module Legion
               Legion::Extensions::Synapse::Helpers::TechnicalCanary.issue_observation(row: row)
             end
             @observations = entries.to_h { |row| [row[:signal_id], row] }
-            @proposals = Legion::Data::Model::Synapse::SynapseProposal.where(
+            @proposals = Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(
               proposal_type: 'issue_reference', signal_id: @observations.keys
             ).order(:id).limit(size).all
             @claimed = @proposals.to_set(&:signal_id)
             @groups = entries.group_by { |row| scope(row: row) }.transform_values do |group|
               Legion::Extensions::Synapse::Helpers::IssueEvidence.new(observations: group, issued: @claimed)
             end
-            @votes = Legion::Data::Model::Synapse::SynapseChallenge.where(
+            @votes = Legion::Extensions::Synapse::Data::Model::SynapseChallenge.where(
               proposal_id: @proposals.map(&:id), challenger_type: 'issue_reference'
             ).all.group_by(&:proposal_id)
           end
@@ -130,7 +130,7 @@ module Legion
           end
 
           def transaction(source:, &)
-            model = Legion::Data::Model::Synapse::Synapse
+            model = Legion::Extensions::Synapse::Data::Model::Synapse
             options = model.db.database_type == :sqlite ? { mode: :immediate } : {}
             model.db.transaction(savepoint: true, **options) do
               records = model.where(id: source[:synapse_id], relationship_id: source[:relationship_id],
@@ -172,7 +172,7 @@ module Legion
             return false unless inputs
 
             transaction(source: source) do |route|
-              proposals = Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: route.id, proposal_type: 'issue_reference')
+              proposals = Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(synapse_id: route.id, proposal_type: 'issue_reference')
               next false if proposals.where(signal_id: source[:signal_id]).any?
               next false if awaiting_measurement?(proposals: proposals, source: source)
 
@@ -181,7 +181,7 @@ module Legion
               now = Time.now
               inputs = inputs.merge(
                 source_task_id: source[:task_id], source_event_id: source[:event_id], version: route.version,
-                issued_at: now.to_i, through_signal_id: Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: route.id).max(:id),
+                issued_at: now.to_i, through_signal_id: Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: route.id).max(:id),
                 after_task_id: Legion::Data::Model::Task.where(function_id: route.source_function_id, tenant_id: source[:tenant_id]).max(:id)
               )
               rationale = if inputs[:basis] == 'observed_issue'
@@ -189,12 +189,12 @@ module Legion
                           else
                             'Test the last reference decision on the next unseen change.'
                           end
-              proposal = Legion::Data::Model::Synapse::SynapseProposal.create(
+              proposal = Legion::Extensions::Synapse::Data::Model::SynapseProposal.create(
                 synapse_id: route.id, signal_id: source[:signal_id], proposal_type: 'issue_reference',
                 trigger: 'proactive', status: 'pending', challenge_state: 'review_only', inputs: json_dump(inputs), created_at: now,
                 output: json_dump({ action: 'verify_reference' }), rationale: rationale
               )
-              vote = Legion::Data::Model::Synapse::SynapseChallenge.create(
+              vote = Legion::Extensions::Synapse::Data::Model::SynapseChallenge.create(
                 proposal_id: proposal.id, challenger_type: 'issue_reference', challenger_confidence: nil, verdict: 'support', created_at: now,
                 reasoning: "Prediction: #{inputs[:prediction]}. Require a verified closing event and passing checks on that pull request."
               )
@@ -216,13 +216,13 @@ module Legion
               next false unless current?(source: @observations.fetch(result[:signal_id]))
               next false if claimed_by_later_forecast?(proposal: proposal, source: source, result: result)
 
-              owned = Legion::Data::Model::Synapse::SynapseProposal.where(
+              owned = Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(
                 id: proposal.id, status: 'pending', challenge_state: 'review_only', inputs: proposal.inputs, output: proposal.output
               )
               now = Time.now
               next false if owned.update(status: 'challenged', reviewed_at: now, output: json_dump(result)).zero?
 
-              target = Legion::Data::Model::Synapse::SynapseChallenge.where(id: vote.id, proposal_id: proposal.id, outcome: nil)
+              target = Legion::Extensions::Synapse::Data::Model::SynapseChallenge.where(id: vote.id, proposal_id: proposal.id, outcome: nil)
               raise Sequel::Rollback unless target.update(outcome: grade, resolved_at: now) == 1
 
               log.info("issue_review action=grade proposal_id=#{proposal.id} challenge_id=#{vote.id} task_id=#{result[:task_id]} " \
@@ -242,8 +242,8 @@ module Legion
 
               row[:signal_id] if scope(row: row) == scope(row: source)
             end
-            Legion::Data::Model::Synapse::SynapseProposal.where(synapse_id: proposal.synapse_id, proposal_type: 'issue_reference',
-                                                                signal_id: anchors).where(Sequel[:id] > proposal.id).any?
+            Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(synapse_id: proposal.synapse_id, proposal_type: 'issue_reference',
+                                                                            signal_id: anchors).where(Sequel[:id] > proposal.id).any?
           end
 
           def evidence(proposal:)

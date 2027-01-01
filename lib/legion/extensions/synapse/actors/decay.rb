@@ -38,8 +38,8 @@ module Legion
               return { status: :skipped, reason: :no_data }
             end
 
-            model = Legion::Data::Model::Synapse::Synapse
-            signals = Legion::Data::Model::Synapse::SynapseSignal
+            model = Legion::Extensions::Synapse::Data::Model::Synapse
+            signals = Legion::Extensions::Synapse::Data::Model::SynapseSignal
             rate = settings[:confidence][:decay_rate]
             Legion::Extensions::Synapse::Helpers::Confidence.validate_score!(name: :decay_rate, value: rate)
             decayed = 0
@@ -88,7 +88,7 @@ module Legion
             checkpoint = signals.instant(value: start + (hours * 3600))
             threshold = signals.instant(value: start)
             recent = signals.where(synapse_id: route.id).where { created_at > threshold }
-            pending = Legion::Data::Model::Synapse::Synapse.where(id: route.id, status: 'active', last_decay_at: prior)
+            pending = Legion::Extensions::Synapse::Data::Model::Synapse.where(id: route.id, status: 'active', last_decay_at: prior)
             if signals.db.database_type == :postgres
               # The first copy of a repeated hour loses its offset on storage.
               # Leave the checkpoint intact until a later tick can catch up.

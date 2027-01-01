@@ -21,3 +21,14 @@ module Legion
     end
   end
 end
+
+# The host keeps the legacy command binding until coordinated extraction.
+# Standalone clients do not load the optional host CLI.
+if defined?(Legion::CLI::Main)
+  require 'legion/extensions/synapse/cli/gaia_review'
+  Legion::CLI.register_library_commands(
+    gem_name: 'lex-synapse',
+    commands: [{ path: %w[workflow gaia-review], command_class: Legion::Extensions::Synapse::CLI::GaiaReview,
+                 description: 'Inspect or enable the ready-goal review through Tasker and Synapse' }]
+  )
+end

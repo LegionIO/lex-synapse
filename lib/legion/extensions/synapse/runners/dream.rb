@@ -16,10 +16,10 @@ module Legion
           def dream_replay(synapse_id: nil, **)
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             synapses = if synapse_id
-                         s = Legion::Data::Model::Synapse::Synapse[synapse_id]
+                         s = Legion::Extensions::Synapse::Data::Model::Synapse[synapse_id]
                          s ? [s] : []
                        else
-                         Legion::Data::Model::Synapse::Synapse.where { version > 1 }.all
+                         Legion::Extensions::Synapse::Data::Model::Synapse.where { version > 1 }.all
                        end
 
             log.debug { "dream_replay synapse_id=#{synapse_id} candidates=#{synapses.size}" }
@@ -36,7 +36,7 @@ module Legion
 
           def dream_simulate(synapse_id:, mutation_type:, changes:, **)
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
-            synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
+            synapse = Legion::Extensions::Synapse::Data::Model::Synapse[synapse_id]
             unless synapse
               log.warn("#{__method__} rejected synapse_id=#{synapse_id} reason=not_found")
               return { success: false, error: 'synapse not found' }
@@ -68,7 +68,7 @@ module Legion
           private
 
           def replay_mutations(synapse)
-            mutations = Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).order(:version).all
+            mutations = Legion::Extensions::Synapse::Data::Model::SynapseMutation.where(synapse_id: synapse.id).order(:version).all
             threshold = settings[:confidence][:replay_trend_threshold]
             Legion::Extensions::Synapse::Helpers::Confidence.validate_score!(name: :replay_trend_threshold, value: threshold)
             timeline = mutations.map do |m|

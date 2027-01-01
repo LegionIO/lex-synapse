@@ -604,9 +604,15 @@ human satisfaction. A reference is evidence for a separate evaluation.
 
 ## Data Model
 
-Synapse owns its migrations and the five models under `Legion::Data::Model::Synapse`.
+Synapse owns its migrations and the five models under `Legion::Extensions::Synapse::Data::Model`.
 The host loads them after migration. Standalone clients load each model on first use
 against the initialized Sequel connection.
+
+Version 0.4.58 restores the framework's extension-local model names. Direct Ruby
+references must use `Legion::Extensions::Synapse::Data::Model::Synapse` and its sibling
+model classes in place of `Legion::Data::Model::Synapse::*`. The former constants have
+no aliases. Client and runner operations, database tables, IDs and migrations retain
+their existing contracts.
 
 | Model | Table | Records |
 | --- | --- | --- |
@@ -615,6 +621,26 @@ against the initialized Sequel connection.
 | `SynapseSignal` | `synapse_signals` | Evaluation and delivery outcomes |
 | `SynapseProposal` | `synapse_proposals` | Proposed changes and review status |
 | `SynapseChallenge` | `synapse_challenges` | Review verdicts |
+
+An ordinary relationship can retain an `observation_binding` on its existing
+Synapse row: `chain_id`, `after_task_id`, the original Loader install
+`definition_digest`, and its distinct stored `revision`. Synapse compares the
+stored revision with `Loader.status`; it never reconstructs the definition digest
+or substitutes Tasker's operational graph revision. Nil keeps legacy semantics.
+Three-field records without the stored revision remain unverified.
+
+The existing outcome listener and bounded recovery automatically observe genuine
+bound work, checking native task/parent identity, scope, attempts, final arguments
+and the original child key. They neither issue execution claims nor dispatch work.
+Existing signals and attachments take precedence. Ambiguous older fanout and
+legacy overlap remain unassessed instead of earning unsupported confidence credit.
+
+`Helpers::RelationshipWrapper.conversion(relationship_id:, chain_id:,
+expected_revision:)` returns the original ID, before/after definition, provenance,
+cutoff and native preview without writes. Unsupported nil-chain adoption returns
+the actual Loader conflict and never creates a replacement ID. Loading, status
+and preview never populate a missing binding; normal owner operations retain
+bindings only from actual native install receipts.
 
 ## Transport
 
@@ -660,7 +686,7 @@ LLM tool discovery.
 
 ## Dependencies
 
-- `legion-data` >= 1.6.25 with migration 071 for the relationship's transformation engine
+- `legion-data` >= 1.7.3 with migration 071 for the relationship's transformation engine and native task idempotency keys
 - `legion-settings` >= 1.4.5
 - `legion-logging` >= 1.5.0
 - `legion-transport` >= 1.4.32

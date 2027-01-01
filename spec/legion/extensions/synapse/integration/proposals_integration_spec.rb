@@ -21,10 +21,10 @@ RSpec.describe 'Proposal integration' do
   end
 
   after(:each) do
-    Legion::Data::Model::Synapse::SynapseProposal.each(&:delete)
-    Legion::Data::Model::Synapse::SynapseSignal.each(&:delete)
-    Legion::Data::Model::Synapse::SynapseMutation.each(&:delete)
-    Legion::Data::Model::Synapse::Synapse.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::SynapseProposal.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::SynapseSignal.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::SynapseMutation.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::Synapse.each(&:delete)
   end
 
   describe 'full evaluate flow with autonomous synapse' do
@@ -56,7 +56,7 @@ RSpec.describe 'Proposal integration' do
       autonomous = client.create(source_function_id: 1, target_function_id: 2)
       autonomous.update(confidence: 0.85)
       12.times do |i|
-        Legion::Data::Model::Synapse::SynapseSignal.create(
+        Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
           synapse_id: autonomous.id, passed_attention: true,
           transform_success: i < 4, latency_ms: 5
         )
@@ -65,7 +65,7 @@ RSpec.describe 'Proposal integration' do
       non_autonomous = client.create(source_function_id: 3, target_function_id: 4)
       non_autonomous.update(confidence: 0.5)
       12.times do
-        Legion::Data::Model::Synapse::SynapseSignal.create(
+        Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
           synapse_id: non_autonomous.id, passed_attention: true,
           transform_success: false, latency_ms: 5
         )
@@ -104,7 +104,7 @@ RSpec.describe 'Proposal integration' do
       synapse = client.create(source_function_id: 1, target_function_id: 2)
       synapse.update(confidence: 0.85)
       12.times do |i|
-        Legion::Data::Model::Synapse::SynapseSignal.create(
+        Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
           synapse_id: synapse.id, passed_attention: true,
           transform_success: i < 4, latency_ms: 5
         )

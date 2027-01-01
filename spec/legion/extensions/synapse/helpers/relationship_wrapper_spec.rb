@@ -5,7 +5,7 @@ require 'legion/extensions/synapse/helpers/relationship_wrapper'
 
 RSpec.describe Legion::Extensions::Synapse::Helpers::RelationshipWrapper do
   after(:each) do
-    Legion::Data::Model::Synapse::Synapse.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::Synapse.each(&:delete)
   end
 
   let(:relationship) do
@@ -42,7 +42,7 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::RelationshipWrapper do
     it 'cannot attach a missing ID or function pair to an unrelated unwrapped synapse' do
       expect { described_class.wrap(relationship: relationship.except(:id)) }.to raise_error(ArgumentError, /relationship id/)
       expect { described_class.wrap(relationship: relationship.except(:trigger_function_id)) }.to raise_error(ArgumentError, /source/)
-      expect(Legion::Data::Model::Synapse::Synapse.count).to be_zero
+      expect(Legion::Extensions::Synapse::Data::Model::Synapse.count).to be_zero
     end
 
     it 'creates a synapse from the relationship hash' do
@@ -101,7 +101,7 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::RelationshipWrapper do
       described_class.wrap(relationship: relationship)
       expect do
         described_class.wrap(relationship: relationship)
-      end.not_to(change { Legion::Data::Model::Synapse::Synapse.count })
+      end.not_to(change { Legion::Extensions::Synapse::Data::Model::Synapse.count })
     end
   end
 
@@ -114,7 +114,7 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::RelationshipWrapper do
       it 'destroys the synapse' do
         expect do
           described_class.unwrap(synapse_id: synapse.id)
-        end.to change { Legion::Data::Model::Synapse::Synapse.count }.by(-1)
+        end.to change { Legion::Extensions::Synapse::Data::Model::Synapse.count }.by(-1)
       end
 
       it 'returns success true' do
@@ -138,7 +138,7 @@ RSpec.describe Legion::Extensions::Synapse::Helpers::RelationshipWrapper do
 
     context 'with a synapse that has no relationship_id' do
       let(:plain_synapse) do
-        Legion::Data::Model::Synapse::Synapse.create(
+        Legion::Extensions::Synapse::Data::Model::Synapse.create(
           routing_strategy:    'direct',
           confidence:          0.7,
           baseline_throughput: 1.0,

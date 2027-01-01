@@ -25,7 +25,7 @@ module Legion
               return { success: false, error: 'data unavailable' }
             end
 
-            synapses = Legion::Data::Model::Synapse::Synapse.where(status: 'active').all
+            synapses = Legion::Extensions::Synapse::Data::Model::Synapse.where(status: 'active').all
             log.debug { "compute blast radius active=#{synapses.size}" }
             return { success: true, updated: 0, skipped: 0 } if synapses.empty?
 
@@ -59,7 +59,7 @@ module Legion
           end
 
           def blast_tier(synapse_id:, **)
-            synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
+            synapse = Legion::Extensions::Synapse::Data::Model::Synapse[synapse_id]
             log.debug { "blast_tier synapse_id=#{synapse_id} tier=#{synapse&.blast_radius}" }
             return nil unless synapse
 
@@ -93,7 +93,7 @@ module Legion
           end
 
           def bfs_reachable(synapse_id, graph)
-            synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
+            synapse = Legion::Extensions::Synapse::Data::Model::Synapse[synapse_id]
             return [0, 0] unless synapse&.source_function_id && synapse.target_function_id
 
             start = synapse.source_function_id

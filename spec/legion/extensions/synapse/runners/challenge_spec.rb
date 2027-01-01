@@ -18,22 +18,22 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
   end
 
   after do
-    Legion::Data::Model::Synapse::SynapseChallenge.each(&:delete)
-    Legion::Data::Model::Synapse::SynapseSignal.each(&:delete)
-    Legion::Data::Model::Synapse::SynapseMutation.each(&:delete)
-    Legion::Data::Model::Synapse::SynapseProposal.each(&:delete)
-    Legion::Data::Model::Synapse::Synapse.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::SynapseChallenge.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::SynapseSignal.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::SynapseMutation.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::SynapseProposal.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::Synapse.each(&:delete)
   end
 
   let(:synapse) do
-    Legion::Data::Model::Synapse::Synapse.create(
+    Legion::Extensions::Synapse::Data::Model::Synapse.create(
       routing_strategy: 'direct', confidence: 0.85, status: 'active',
       origin: 'explicit', version: 1, baseline_throughput: 10.0
     )
   end
 
   let(:proposal) do
-    Legion::Data::Model::Synapse::SynapseProposal.create(
+    Legion::Extensions::Synapse::Data::Model::SynapseProposal.create(
       synapse_id: synapse.id, proposal_type: 'transform_mutation',
       trigger: 'proactive', status: 'pending',
       rationale: 'success rate 60% below threshold 80%',
@@ -71,14 +71,14 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
 
     it 'creates a conflict challenge record' do
       runner.challenge_proposal(proposal_id: proposal.id)
-      challenges = Legion::Data::Model::Synapse::SynapseChallenge.where(proposal_id: proposal.id)
+      challenges = Legion::Extensions::Synapse::Data::Model::SynapseChallenge.where(proposal_id: proposal.id)
       expect(challenges.any? { |c| c.challenger_type == 'conflict' }).to be true
     end
 
     it 'skips LLM challenge when below impact threshold' do
       synapse.update(confidence: 0.1)
       runner.challenge_proposal(proposal_id: proposal.id)
-      challenges = Legion::Data::Model::Synapse::SynapseChallenge.where(
+      challenges = Legion::Extensions::Synapse::Data::Model::SynapseChallenge.where(
         proposal_id: proposal.id, challenger_type: 'llm'
       )
       expect(challenges.count).to eq(0)
@@ -90,7 +90,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
       # impact = base(0.5) * confidence(0.85) * throughput_factor; need >= 0.3
       # throughput_factor = signals/10.0; need >= 0.3/(0.5*0.85) ~= 0.71; so 8+ signals
       8.times do
-        Legion::Data::Model::Synapse::SynapseSignal.create(
+        Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
           synapse_id: synapse.id, passed_attention: true,
           transform_success: true, latency_ms: 5
         )
@@ -100,7 +100,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
         { success: true, result: 'VERDICT: SUPPORT\nREASONING: solid rationale' }
       )
       runner.challenge_proposal(proposal_id: proposal.id, transformer_client: transformer)
-      challenges = Legion::Data::Model::Synapse::SynapseChallenge.where(
+      challenges = Legion::Extensions::Synapse::Data::Model::SynapseChallenge.where(
         proposal_id: proposal.id, challenger_type: 'llm'
       )
       expect(challenges.count).to eq(1)
@@ -122,12 +122,12 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
   describe 'conflict detection' do
     it 'detects conflicting proposals on same synapse' do
       proposal
-      Legion::Data::Model::Synapse::SynapseProposal.create(
+      Legion::Extensions::Synapse::Data::Model::SynapseProposal.create(
         synapse_id: synapse.id, proposal_type: 'transform_mutation',
         trigger: 'reactive', status: 'pending'
       )
       runner.challenge_proposal(proposal_id: proposal.id)
-      conflicts = Legion::Data::Model::Synapse::SynapseChallenge.where(
+      conflicts = Legion::Extensions::Synapse::Data::Model::SynapseChallenge.where(
         proposal_id: proposal.id, challenger_type: 'conflict', verdict: 'challenge'
       )
       expect(conflicts.count).to eq(1)
@@ -135,7 +135,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
 
     it 'supports when no conflicting proposals exist' do
       runner.challenge_proposal(proposal_id: proposal.id)
-      supports = Legion::Data::Model::Synapse::SynapseChallenge.where(
+      supports = Legion::Extensions::Synapse::Data::Model::SynapseChallenge.where(
         proposal_id: proposal.id, challenger_type: 'conflict', verdict: 'support'
       )
       expect(supports.count).to eq(1)
@@ -150,7 +150,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
     end
 
     it 'auto-rejects when all challenges' do
-      Legion::Data::Model::Synapse::SynapseProposal.create(
+      Legion::Extensions::Synapse::Data::Model::SynapseProposal.create(
         synapse_id: synapse.id, proposal_type: 'transform_mutation',
         trigger: 'reactive', status: 'pending'
       )
@@ -163,7 +163,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
   describe '#resolve_challenge_outcomes' do
     before do
       proposal.update(status: 'applied', challenge_state: 'challenged')
-      Legion::Data::Model::Synapse::SynapseChallenge.create(
+      Legion::Extensions::Synapse::Data::Model::SynapseChallenge.create(
         proposal_id: proposal.id, challenger_type: 'llm',
         verdict: 'support', challenger_confidence: 0.5
       )
@@ -180,7 +180,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
       settings_default[:outcome_observation_window] = 2
       synapse.update(relationship_id: 13)
       proposal.update(reviewed_at: Time.now)
-      model = Legion::Data::Model::Synapse::SynapseSignal
+      model = Legion::Extensions::Synapse::Data::Model::SynapseSignal
       model.create(synapse_id: synapse.id, passed_attention: true, transform_success: true,
                    downstream_outcome: 'success', created_at: Time.now - 60)
       model.create(synapse_id: synapse.id, passed_attention: false, transform_success: false, created_at: Time.now)
@@ -206,14 +206,14 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
 
     it 'marks challenger correct when proposal improved outcomes' do
       55.times do
-        Legion::Data::Model::Synapse::SynapseSignal.create(
+        Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
           synapse_id: synapse.id, passed_attention: true,
           transform_success: true, latency_ms: 10
         )
       end
 
       runner.resolve_challenge_outcomes(proposal_id: proposal.id)
-      challenge = Legion::Data::Model::Synapse::SynapseChallenge.where(
+      challenge = Legion::Extensions::Synapse::Data::Model::SynapseChallenge.where(
         proposal_id: proposal.id
       ).first
       expect(challenge.outcome).to eq('correct')
@@ -223,14 +223,14 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
 
     it 'marks challenger incorrect when proposal worsened outcomes' do
       55.times do
-        Legion::Data::Model::Synapse::SynapseSignal.create(
+        Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
           synapse_id: synapse.id, passed_attention: true,
           transform_success: false, latency_ms: 10
         )
       end
 
       runner.resolve_challenge_outcomes(proposal_id: proposal.id)
-      challenge = Legion::Data::Model::Synapse::SynapseChallenge.where(
+      challenge = Legion::Extensions::Synapse::Data::Model::SynapseChallenge.where(
         proposal_id: proposal.id
       ).first
       expect(challenge.outcome).to eq('incorrect')
@@ -241,15 +241,15 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
   describe '#apply_proposal' do
     it 'credits only the proposal whose route was active for the observed input' do
       settings_default[:outcome_observation_window] = 1
-      later = Legion::Data::Model::Synapse::SynapseProposal.create(
+      later = Legion::Extensions::Synapse::Data::Model::SynapseProposal.create(
         synapse_id: synapse.id, proposal_type: 'transform_mutation', trigger: 'reactive', output: '{"template":"second"}'
       )
       [proposal, later].each do |candidate|
         candidate.update(status: 'approved')
-        Legion::Data::Model::Synapse::SynapseChallenge.create(proposal_id: candidate.id, challenger_type: 'llm', verdict: 'support')
+        Legion::Extensions::Synapse::Data::Model::SynapseChallenge.create(proposal_id: candidate.id, challenger_type: 'llm', verdict: 'support')
         expect(runner.apply_proposal(proposal_id: candidate.id)).to include(success: true)
       end
-      Legion::Data::Model::Synapse::SynapseSignal.create(
+      Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
         synapse_id: synapse.id, created_at: Time.now, passed_attention: true, transform_success: true
       )
 
@@ -262,13 +262,13 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
       settings_default[:outcome_observation_window] = 1
       synapse.update(relationship_id: 12)
       proposal.update(status: 'approved')
-      Legion::Data::Model::Synapse::SynapseChallenge.create(proposal_id: proposal.id, challenger_type: 'llm', verdict: 'support')
+      Legion::Extensions::Synapse::Data::Model::SynapseChallenge.create(proposal_id: proposal.id, challenger_type: 'llm', verdict: 'support')
       expect(runner.apply_proposal(proposal_id: proposal.id)).to include(success: true)
-      signal = Legion::Data::Model::Synapse::SynapseSignal.create(
+      signal = Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
         synapse_id: synapse.id, task_id: 55, passed_attention: true, transform_success: true, created_at: Time.now
       )
       expect(runner.revert(synapse_id: synapse.id)).to include(success: true)
-      Legion::Data::Model::Synapse::SynapseSignal.create(
+      Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
         synapse_id: synapse.id, task_id: 56, downstream_outcome: 'failed', created_at: Time.now
       )
       expect(runner.run_challenge_cycle).to include(resolved: 0)
@@ -279,20 +279,20 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
 
     it 'rolls back the proposal claim and live state if history cannot be written' do
       proposal.update(status: 'approved')
-      allow(Legion::Data::Model::Synapse::SynapseMutation).to receive(:create).and_raise(Sequel::Error, 'history unavailable')
+      allow(Legion::Extensions::Synapse::Data::Model::SynapseMutation).to receive(:create).and_raise(Sequel::Error, 'history unavailable')
 
       expect { runner.apply_proposal(proposal_id: proposal.id) }.to raise_error(Sequel::Error, 'history unavailable')
       expect(proposal.refresh.status).to eq('approved')
       expect(synapse.refresh.version).to eq(1)
       expect(synapse.transform).to be_nil
-      expect(Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).count).to eq(0)
+      expect(Legion::Extensions::Synapse::Data::Model::SynapseMutation.where(synapse_id: synapse.id).count).to eq(0)
     end
 
     it 'does not apply an already applied proposal again' do
       proposal.update(status: 'approved')
       expect(runner.apply_proposal(proposal_id: proposal.id)[:success]).to be(true)
       expect(runner.apply_proposal(proposal_id: proposal.id)[:success]).to be(false)
-      expect(Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).count).to eq(1)
+      expect(Legion::Extensions::Synapse::Data::Model::SynapseMutation.where(synapse_id: synapse.id).count).to eq(1)
     end
 
     it 'applies an auto-accepted transform proposal through the mutate runner' do
@@ -319,7 +319,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
   describe '#rolling_llm_confidence' do
     it 'averages recent resolved LLM challenger confidence' do
       [0.2, 0.4, 0.8].each do |confidence|
-        Legion::Data::Model::Synapse::SynapseChallenge.create(
+        Legion::Extensions::Synapse::Data::Model::SynapseChallenge.create(
           proposal_id:           proposal.id,
           challenger_type:       'llm',
           verdict:               'support',
@@ -361,20 +361,20 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
     end
 
     it 'applies CRITICAL multiplier (3.0) raising estimated_confidence_impact higher than LOW' do
-      synapse_low = Legion::Data::Model::Synapse::Synapse.create(
+      synapse_low = Legion::Extensions::Synapse::Data::Model::Synapse.create(
         routing_strategy: 'direct', confidence: 0.5, status: 'active',
         origin: 'explicit', version: 1, baseline_throughput: 1.0, blast_radius: 'LOW'
       )
-      synapse_critical = Legion::Data::Model::Synapse::Synapse.create(
+      synapse_critical = Legion::Extensions::Synapse::Data::Model::Synapse.create(
         routing_strategy: 'direct', confidence: 0.5, status: 'active',
         origin: 'explicit', version: 1, baseline_throughput: 1.0, blast_radius: 'CRITICAL'
       )
 
-      proposal_low = Legion::Data::Model::Synapse::SynapseProposal.create(
+      proposal_low = Legion::Extensions::Synapse::Data::Model::SynapseProposal.create(
         synapse_id: synapse_low.id, proposal_type: 'transform_mutation',
         trigger: 'proactive', status: 'pending'
       )
-      proposal_critical = Legion::Data::Model::Synapse::SynapseProposal.create(
+      proposal_critical = Legion::Extensions::Synapse::Data::Model::SynapseProposal.create(
         synapse_id: synapse_critical.id, proposal_type: 'transform_mutation',
         trigger: 'proactive', status: 'pending'
       )
@@ -400,16 +400,16 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
 
     it 'scales estimated_confidence_impact with blast radius' do
       synapse.update(blast_radius: 'CRITICAL')
-      proposal2 = Legion::Data::Model::Synapse::SynapseProposal.create(
+      proposal2 = Legion::Extensions::Synapse::Data::Model::SynapseProposal.create(
         synapse_id: synapse.id, proposal_type: 'transform_mutation',
         trigger: 'proactive', status: 'pending'
       )
 
-      synapse_low = Legion::Data::Model::Synapse::Synapse.create(
+      synapse_low = Legion::Extensions::Synapse::Data::Model::Synapse.create(
         routing_strategy: 'direct', confidence: 0.5, status: 'active',
         origin: 'explicit', version: 1, baseline_throughput: 1.0, blast_radius: 'LOW'
       )
-      proposal_low = Legion::Data::Model::Synapse::SynapseProposal.create(
+      proposal_low = Legion::Extensions::Synapse::Data::Model::SynapseProposal.create(
         synapse_id: synapse_low.id, proposal_type: 'transform_mutation',
         trigger: 'proactive', status: 'pending'
       )
@@ -435,7 +435,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
 
       runner.challenge_proposal(proposal_id: proposal.id, transformer_client: transformer)
 
-      llm_challenges = Legion::Data::Model::Synapse::SynapseChallenge.where(
+      llm_challenges = Legion::Extensions::Synapse::Data::Model::SynapseChallenge.where(
         proposal_id: proposal.id, challenger_type: 'llm'
       )
       expect(llm_challenges.count).to eq(1)
@@ -450,7 +450,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
 
       runner.challenge_proposal(proposal_id: proposal.id, transformer_client: transformer)
 
-      llm_challenges = Legion::Data::Model::Synapse::SynapseChallenge.where(
+      llm_challenges = Legion::Extensions::Synapse::Data::Model::SynapseChallenge.where(
         proposal_id: proposal.id, challenger_type: 'llm'
       )
       expect(llm_challenges.count).to eq(1)
@@ -494,7 +494,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
         allow(transformer).to receive(:transform).and_return(success: true, result: 'VERDICT: SUPPORT')
         expect(runner.run_challenge_cycle(transformer_client: transformer)).to include(applied: 1, deferred: 0)
         expect(synapse.refresh.transform).to eq(proposal.output)
-        expect(Legion::Data::Model::Synapse::SynapseChallenge.where(
+        expect(Legion::Extensions::Synapse::Data::Model::SynapseChallenge.where(
           proposal_id: proposal.id, challenger_type: 'conflict'
         ).count).to eq(1)
       end
@@ -519,14 +519,14 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
 
     it 'processes new low-impact proposals ahead of a full deferred queue' do
       5.times do
-        older = Legion::Data::Model::Synapse::SynapseProposal.create(
+        older = Legion::Extensions::Synapse::Data::Model::SynapseProposal.create(
           synapse_id: synapse.id, proposal_type: 'transform_mutation', trigger: 'proactive', status: 'pending'
         )
         runner.challenge_proposal(proposal_id: older.id)
         older.update(next_review_at: Time.now - 1)
       end
-      quiet = Legion::Data::Model::Synapse::Synapse.create(confidence: 0.5, status: 'active')
-      fresh = Legion::Data::Model::Synapse::SynapseProposal.create(
+      quiet = Legion::Extensions::Synapse::Data::Model::Synapse.create(confidence: 0.5, status: 'active')
+      fresh = Legion::Extensions::Synapse::Data::Model::SynapseProposal.create(
         synapse_id: quiet.id, proposal_type: 'transform_mutation', trigger: 'proactive', status: 'pending', output: '{}'
       )
       expect(runner.run_challenge_cycle).to include(applied: 1)
@@ -644,7 +644,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
 
     it 'requires review for high impact even at LOW blast radius' do
       synapse.update(blast_radius: 'LOW', baseline_throughput: 1.0)
-      2.times { Legion::Data::Model::Synapse::SynapseSignal.create(synapse_id: synapse.id) }
+      2.times { Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(synapse_id: synapse.id) }
       expect(runner.challenge_proposal(proposal_id: proposal.id)).to include(deferred: true, reason: :reviewer_unavailable)
     end
   end

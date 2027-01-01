@@ -25,8 +25,8 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Retrieve do
   end
 
   after(:each) do
-    Legion::Data::Model::Synapse::SynapseMutation.each(&:delete)
-    Legion::Data::Model::Synapse::Synapse.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::SynapseMutation.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::Synapse.each(&:delete)
   end
 
   describe '#retrieve_and_seed' do
@@ -47,24 +47,24 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Retrieve do
       it 'creates a synapse' do
         expect do
           retriever.retrieve_and_seed(knowledge_entries: [valid_entry])
-        end.to change { Legion::Data::Model::Synapse::Synapse.count }.by(1)
+        end.to change { Legion::Extensions::Synapse::Data::Model::Synapse.count }.by(1)
       end
 
       it 'sets origin to seeded' do
         retriever.retrieve_and_seed(knowledge_entries: [valid_entry])
-        synapse = Legion::Data::Model::Synapse::Synapse.last
+        synapse = Legion::Extensions::Synapse::Data::Model::Synapse.last
         expect(synapse.origin).to eq('seeded')
       end
 
       it 'sets confidence to seeded starting score (0.5)' do
         retriever.retrieve_and_seed(knowledge_entries: [valid_entry])
-        synapse = Legion::Data::Model::Synapse::Synapse.last
+        synapse = Legion::Extensions::Synapse::Data::Model::Synapse.last
         expect(synapse.confidence).to eq(0.5)
       end
 
       it 'sets status to active' do
         retriever.retrieve_and_seed(knowledge_entries: [valid_entry])
-        synapse = Legion::Data::Model::Synapse::Synapse.last
+        synapse = Legion::Extensions::Synapse::Data::Model::Synapse.last
         expect(synapse.status).to eq('active')
       end
 
@@ -108,7 +108,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Retrieve do
 
     context 'when synapse already exists for the same source/target pair' do
       before do
-        Legion::Data::Model::Synapse::Synapse.create(
+        Legion::Extensions::Synapse::Data::Model::Synapse.create(
           source_function_id:  100,
           target_function_id:  200,
           routing_strategy:    'direct',

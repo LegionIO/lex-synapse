@@ -19,7 +19,7 @@ module Legion
 
           def mutate(synapse_id:, mutation_type:, changes:, trigger:, **)
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
-            synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
+            synapse = Legion::Extensions::Synapse::Data::Model::Synapse[synapse_id]
             unless synapse
               log.warn("#{__method__} rejected synapse_id=#{synapse_id} reason=not_found")
               return { success: false, error: 'synapse not found' }
@@ -46,15 +46,16 @@ module Legion
               end
 
               before_state = snapshot(synapse)
-              new_version = [synapse.version, Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).max(:version) || 1].max + 1
+              new_version = [synapse.version,
+                             Legion::Extensions::Synapse::Data::Model::SynapseMutation.where(synapse_id: synapse.id).max(:version) || 1].max + 1
               apply_changes(synapse, mutation_type, changes)
               synapse.update(version: new_version)
               after_state = snapshot(synapse)
 
-              Legion::Data::Model::Synapse::SynapseMutation.create(
+              Legion::Extensions::Synapse::Data::Model::SynapseMutation.create(
                 synapse_id:    synapse.id,
                 version:       new_version,
-                created_at:    Legion::Data::Model::Synapse::SynapseMutation.instant(value: Time.now),
+                created_at:    Legion::Extensions::Synapse::Data::Model::SynapseMutation.instant(value: Time.now),
                 mutation_type: mutation_type,
                 before_state:  Legion::JSON.dump(before_state),
                 after_state:   Legion::JSON.dump(after_state),

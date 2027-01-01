@@ -29,14 +29,14 @@ module Legion
                                                .where(Sequel.|({ relationship_type: TYPE }, { name: NAME })).any?
             end
 
-            def valid?(row:, source:, target:, **)
-              return false unless row[:name] == NAME && row[:relationship_type] == TYPE
+            def valid?(row:, source:, target:, include_disabled: false, **)
+              return false unless row[:name] == NAME && canary_endpoints?(source: source, target: target)
+              return bound_canary?(row: row, include_disabled: include_disabled) if row[:relationship_type] == 'chain'
+              return false unless row[:relationship_type] == TYPE
               return false if row[:active] && row[:status] != 'active'
               return false unless row[:allow_new_chains] && row[:delay].zero?
-              return false if row[:debug] || !row.values_at(:conditions, :transformation, :engine, :options, :chain_id).all?(&:nil?)
 
-              source.values_at(:extension, :namespace, :name, :remote_invocable) == ['github', SOURCE, 'collect', true] &&
-                target.values_at(:extension, :namespace, :name, :remote_invocable) == ['eval_canary', TARGET, 'evaluate_change', true]
+              !row[:debug] && row.values_at(:conditions, :transformation, :engine, :options, :chain_id).all?(&:nil?)
             end
 
             # The event and tenant come from the committed collector task. A
@@ -58,7 +58,7 @@ module Legion
               # Some pre-1.3.3 writers formatted this exact two-field scope
               # with whitespace. The stored claim already owns the revision.
               earlier = identity(payload: payload, tenant_id: parent.tenant_id, pretty: true)
-              return if earlier != key && Legion::Data::Model::Synapse::SynapseSignal.where(synapse_id: synapse[:id], evaluation_key: earlier).any?
+              return if earlier != key && Legion::Extensions::Synapse::Data::Model::SynapseSignal.where(synapse_id: synapse[:id], evaluation_key: earlier).any?
 
               key
             rescue Legion::JSON::ParseError => e
@@ -149,7 +149,7 @@ module Legion
             end
 
             def receipt(row:)
-              return unless row[:relationship_type] == TYPE && row[:relationship_name] == NAME
+              return unless receipt_route?(row: row)
               return unless row.values_at(:runner_class, :function) == [TARGET, 'evaluate_change']
               return unless row.values_at(:source_runner, :source_function) == [SOURCE, 'collect']
               return unless row.values_at(:canary_source, :canary_input, :canary_result, :canary_claim).all?(String)
@@ -173,6 +173,37 @@ module Legion
             rescue Legion::JSON::ParseError => e
               handle_exception(e, level: :warn, operation: :verify_technical_result, task_id: row[:task_id])
               nil
+            end
+
+            def canary_endpoints?(source:, target:)
+              source.values_at(:extension, :namespace, :name, :remote_invocable) == ['github', SOURCE, 'collect', true] &&
+                target.values_at(:extension, :namespace, :name, :remote_invocable) == ['eval_canary', TARGET, 'evaluate_change', true]
+            end
+
+            def bound_canary?(row:, include_disabled:)
+              routes = Legion::Extensions::Synapse::Data::Model::Synapse.where(relationship_id: row[:id]).limit(2).all
+              return false unless routes.one?
+
+              binding = Legion::Extensions::Synapse::Helpers::RelationshipWrapper.observation_binding(synapse:          routes.first.values,
+                                                                                                      include_disabled: include_disabled)
+              binding && binding[:chain_id] == row[:chain_id] && row[:allow_new_chains] == false && row[:delay].zero? &&
+                !row[:debug] && row.values_at(:conditions, :transformation, :engine).all?(&:nil?)
+            end
+
+            def receipt_route?(row:)
+              return false unless row[:relationship_name] == NAME
+
+              if row[:relationship_type] == 'chain'
+                route = Legion::Extensions::Synapse::Data::Model::Synapse[row[:synapse_id]]
+                return false unless route && route[:relationship_id] == row[:relationship_id]
+
+                binding = Legion::Extensions::Synapse::Helpers::RelationshipWrapper.observation_binding(synapse: route.values)
+                return false unless binding && binding[:chain_id] == row[:chain_id]
+
+              else
+                return false unless row[:relationship_type] == TYPE
+              end
+              true
             end
 
             def identity(payload:, tenant_id:, pretty: false)

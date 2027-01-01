@@ -14,7 +14,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Promote do
   subject(:promoter) { Legion::Extensions::Synapse::Client.new }
 
   def make_synapse(confidence: 0.95, status: 'active', origin: 'explicit')
-    Legion::Data::Model::Synapse::Synapse.create(
+    Legion::Extensions::Synapse::Data::Model::Synapse.create(
       source_function_id:  10,
       target_function_id:  20,
       routing_strategy:    'direct',
@@ -28,8 +28,8 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Promote do
   end
 
   after(:each) do
-    Legion::Data::Model::Synapse::SynapseMutation.each(&:delete)
-    Legion::Data::Model::Synapse::Synapse.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::SynapseMutation.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::Synapse.each(&:delete)
   end
 
   describe '#promote' do
@@ -107,7 +107,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Promote do
 
       before do
         synapse
-        Legion::Data::Model::Synapse::SynapseMutation.create(
+        Legion::Extensions::Synapse::Data::Model::SynapseMutation.create(
           synapse_id:    synapse.id,
           version:       2,
           mutation_type: 'confidence_changed',

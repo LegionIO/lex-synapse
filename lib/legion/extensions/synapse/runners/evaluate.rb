@@ -20,7 +20,7 @@ module Legion
 
           def evaluate(synapse_id:, payload: {}, conditioner_client: nil, transformer_client: nil, **context)
             observed_at = Time.now
-            synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
+            synapse = Legion::Extensions::Synapse::Data::Model::Synapse[synapse_id]
             unless synapse
               log.warn("#{__method__} rejected synapse_id=#{synapse_id} reason=not_found")
               return { success: false, error: 'synapse not found' }
@@ -187,13 +187,13 @@ module Legion
             return if key.nil?
             raise ArgumentError, 'evaluation_key must be a nonempty string' unless key.is_a?(String) && !key.strip.empty?
 
-            Legion::Data::Model::Synapse::SynapseSignal[synapse_id: synapse_id, evaluation_key: key]
+            Legion::Extensions::Synapse::Data::Model::SynapseSignal[synapse_id: synapse_id, evaluation_key: key]
           end
 
           def record_evaluation(synapse:, identity:, mode:, payload:, observed_at:, elapsed:, attention:, transform:)
             key = identity[:key]
             pending = transform[:success] && (mode == :observe || !key.nil?)
-            model = Legion::Data::Model::Synapse::SynapseSignal
+            model = Legion::Extensions::Synapse::Data::Model::SynapseSignal
             fields = { synapse_id: synapse.id, created_at: model.instant(value: observed_at), passed_attention: attention[:observed_passed],
                        transform_success: transform[:success], latency_ms: elapsed, success_credit_pending: pending }
             if key
@@ -202,7 +202,7 @@ module Legion
               if decision[:transformed] && transform[:result] != payload
                 decision[:result] = transform[:result]
               elsif transform[:success]
-                decision[:result_digest] = Digest::SHA256.hexdigest(Legion::JSON.dump(ordered_result(value: payload)))
+                decision[:result_digest] = model.result_digest(payload: payload)
               end
               fields[:evaluation_key] = key
               fields[:evaluation_result] = Legion::JSON.dump(decision)
@@ -225,7 +225,7 @@ module Legion
             decision = Legion::JSON.load(signal.evaluation_result)
             return { success: false, passed: false, reason: :duplicate_event } unless decision[:task_key] == task_key
 
-            if decision[:result_digest] && decision[:result_digest] != Digest::SHA256.hexdigest(Legion::JSON.dump(ordered_result(value: payload)))
+            if decision[:result_digest] && decision[:result_digest] != Legion::Extensions::Synapse::Data::Model::SynapseSignal.result_digest(payload: payload)
               # A collector replay must never reuse a different result or
               # create a replacement signal, even across JSON upgrades.
               return { success: false, passed: false, reason: :unverified_event } if task_key
@@ -237,16 +237,6 @@ module Legion
             { signal_id: signal.id, success: signal.transform_success, latency_ms: signal.latency_ms,
               passed: decision.fetch(:passed), mode: decision.fetch(:mode).to_sym,
               transformed: decision.fetch(:transformed), result: decision.fetch(:result, payload) }
-          end
-
-          # The standalone client has no host task model. Preserve the same
-          # order for object fields after a transport JSON round trip.
-          def ordered_result(value:)
-            case value
-            when Hash then value.sort_by { |key, _| key.to_s }.to_h { |key, field| [key, ordered_result(value: field)] }
-            when Array then value.map { |field| ordered_result(value: field) }
-            else value
-            end
           end
         end
       end

@@ -7,22 +7,22 @@ RSpec.describe 'Synapse::Client challenge methods' do
   let(:client) { Legion::Extensions::Synapse::Client.new }
 
   after(:each) do
-    Legion::Data::Model::Synapse::SynapseChallenge.each(&:delete)
-    Legion::Data::Model::Synapse::SynapseProposal.each(&:delete)
-    Legion::Data::Model::Synapse::SynapseSignal.each(&:delete)
-    Legion::Data::Model::Synapse::SynapseMutation.each(&:delete)
-    Legion::Data::Model::Synapse::Synapse.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::SynapseChallenge.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::SynapseProposal.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::SynapseSignal.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::SynapseMutation.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::Synapse.each(&:delete)
   end
 
   let(:synapse) do
-    Legion::Data::Model::Synapse::Synapse.create(
+    Legion::Extensions::Synapse::Data::Model::Synapse.create(
       routing_strategy: 'direct', confidence: 0.85, status: 'active',
       origin: 'explicit', version: 1
     )
   end
 
   let(:proposal) do
-    Legion::Data::Model::Synapse::SynapseProposal.create(
+    Legion::Extensions::Synapse::Data::Model::SynapseProposal.create(
       synapse_id: synapse.id, proposal_type: 'transform_mutation',
       trigger: 'proactive', status: 'pending', rationale: 'test'
     )

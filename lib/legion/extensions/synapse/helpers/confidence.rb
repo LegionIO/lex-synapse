@@ -98,7 +98,7 @@ module Legion
 
               validate_adjustment!(scoring, event)
               delta = scoring[:adjustments][event]
-              model = Legion::Data::Model::Synapse::Synapse
+              model = Legion::Extensions::Synapse::Data::Model::Synapse
               options = model.db.database_type == :sqlite ? { mode: :immediate } : {}
               model.db.transaction(**options) do
                 row = model.where(id: synapse.id)

@@ -14,7 +14,7 @@ module Legion
 
           def revert(synapse_id:, to_version: nil, mutation_id: nil, trigger: 'pain', **)
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
-            synapse = Legion::Data::Model::Synapse::Synapse[synapse_id]
+            synapse = Legion::Extensions::Synapse::Data::Model::Synapse[synapse_id]
             unless synapse
               log.warn("#{__method__} rejected synapse_id=#{synapse_id} reason=not_found")
               return { success: false, error: 'synapse not found' }
@@ -48,7 +48,7 @@ module Legion
               mutation_version = to_version || synapse.version
               next { success: false, error: 'no previous version' } if !mutation_id && mutation_version < 2
 
-              history = Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id)
+              history = Legion::Extensions::Synapse::Data::Model::SynapseMutation.where(synapse_id: synapse.id)
               candidates = (mutation_id ? history.where(id: mutation_id) : history.where(version: mutation_version)).limit(2).all
               next { success: false, error: "mutation version or ID not found: #{mutation_id || mutation_version}" } if candidates.empty?
               next { success: false, error: 'ambiguous mutation version; provide mutation_id' } if candidates.size > 1
@@ -57,7 +57,8 @@ module Legion
               mutation_version = mutation.version
               before_state = Legion::JSON.load(mutation.before_state)
               restored_version = before_state[:version] || (mutation_version - 1)
-              revert_version = [synapse.version, Legion::Data::Model::Synapse::SynapseMutation.where(synapse_id: synapse.id).max(:version) || 1].max + 1
+              revert_version = [synapse.version,
+                                Legion::Extensions::Synapse::Data::Model::SynapseMutation.where(synapse_id: synapse.id).max(:version) || 1].max + 1
               current_state = synapse.values.slice(:attention, :transform, :routing_strategy, :confidence, :status, :version)
               synapse.update(
                 attention:        before_state[:attention],
@@ -70,10 +71,10 @@ module Legion
 
               mutation.update(outcome: 'reverted')
               restored_state = synapse.values.slice(:attention, :transform, :routing_strategy, :confidence, :status, :version)
-              Legion::Data::Model::Synapse::SynapseMutation.create(
+              Legion::Extensions::Synapse::Data::Model::SynapseMutation.create(
                 synapse_id:    synapse.id,
                 version:       revert_version,
-                created_at:    Legion::Data::Model::Synapse::SynapseMutation.instant(value: Time.now),
+                created_at:    Legion::Extensions::Synapse::Data::Model::SynapseMutation.instant(value: Time.now),
                 mutation_type: 'confidence_changed',
                 before_state:  Legion::JSON.dump(current_state),
                 after_state:   Legion::JSON.dump(restored_state),

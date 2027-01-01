@@ -8,11 +8,11 @@ RSpec.describe Legion::Extensions::Synapse::Runners::BlastRadius do
   let(:runner) { Legion::Extensions::Synapse::Client.new }
 
   after do
-    Legion::Data::Model::Synapse::Synapse.each(&:delete)
+    Legion::Extensions::Synapse::Data::Model::Synapse.each(&:delete)
   end
 
   def make_synapse(source_id: nil, target_id: nil, status: 'active', throughput: 1.0, confidence: 0.7)
-    Legion::Data::Model::Synapse::Synapse.create(
+    Legion::Extensions::Synapse::Data::Model::Synapse.create(
       source_function_id:  source_id,
       target_function_id:  target_id,
       routing_strategy:    'direct',

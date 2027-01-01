@@ -60,7 +60,7 @@ module Legion
               next unless pattern
               next if synapse_exists?(pattern[:source_function_id], pattern[:target_function_id])
 
-              synapse = Legion::Data::Model::Synapse::Synapse.create(
+              synapse = Legion::Extensions::Synapse::Data::Model::Synapse.create(
                 source_function_id: pattern[:source_function_id],
                 target_function_id: pattern[:target_function_id],
                 attention:          pattern[:attention],
@@ -102,7 +102,7 @@ module Legion
           end
 
           def synapse_exists?(source_id, target_id)
-            Legion::Data::Model::Synapse::Synapse.where(
+            Legion::Extensions::Synapse::Data::Model::Synapse.where(
               source_function_id: source_id,
               target_function_id: target_id
             ).any?
