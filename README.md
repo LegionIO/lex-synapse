@@ -371,10 +371,10 @@ The host and Executive must persist a successful `ready` receipt on the complete
 goal task. Inspect and preview the dedicated review relationship before enabling it.
 
 ```sh
-legionio workflow gaia-review --status
-legionio workflow gaia-review --dry-run
-legionio workflow gaia-review --enable
-legionio workflow gaia-review --history --json
+legionio workflow gaia-review status
+legionio workflow gaia-review enable --dry-run
+legionio workflow gaia-review enable
+legionio workflow gaia-review history --json
 ```
 
 Tick already runs the local Executive goal. When it reaches `ready`, Tasker

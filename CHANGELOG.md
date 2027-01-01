@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.64] - 2027-01-01
+### Fixed
+- Expose the Synapse-owned GAIA review workflow as first-class status, history, enable and disable Thor subcommands, preserving the legacy `gaia-review` method and its dry-run conversion controls after Host extraction.
+
 ## [0.4.63] - 2027-01-01
 ### Added
 - Provide the legacy `legion/workflow/gaia_review` require from the Synapse owner after Host command extraction, without replacing a live Host definition.
