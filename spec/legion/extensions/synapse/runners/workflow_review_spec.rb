@@ -236,6 +236,30 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
       expect(workflow.refresh.confidence).to be_within(0.00001).of(0.72)
       expect(integration.recover_outcomes(limit: 5)).to eq(recorded: 0)
     end
+
+    it 'continues bounded recovery beyond an older unverifiable task and revisits unavailable evidence' do
+      route = workflow
+      route.update(observation_binding: Legion::JSON.dump({ chain_id: 7, definition_digest: 'a' * 64, after_task_id: 0 }))
+      parent = tasks.create(function_id: route.source_function_id, status: 'task.completed', tenant_id: tenant)
+      children = Array.new(2) do
+        tasks.create(function_id: route.target_function_id, relationship_id: route.relationship_id, parent_id: parent.id,
+                     master_id: parent.id, status: 'task.completed', tenant_id: tenant)
+      end
+      before = [route.refresh.values.dup, children.map { |child| child.values.dup }]
+      inspected = []
+      integration = Legion::Extensions::Synapse::Integration
+      allow(integration).to receive(:record_outcome).and_wrap_original do |method, **arguments|
+        inspected << arguments[:task_id]
+        method.call(**arguments)
+      end
+
+      3.times { expect(integration.recover_outcomes(limit: 1)).to eq(recorded: 0) }
+
+      expect(inspected.uniq).to match_array(children.map(&:id))
+      expect(inspected.size).to eq(3)
+      expect(signals.count).to eq(0)
+      expect([route.refresh.values, children.map { |child| child.refresh.values }]).to eq(before)
+    end
   end
 
   context 'when the owned workflow policy is used directly' do

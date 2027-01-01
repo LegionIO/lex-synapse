@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.60] - 2027-01-01
+### Fixed
+- Rotate each worker's bounded missing-observation scan through a fixed task boundary so older unavailable evidence cannot starve later work. Revisit held rows on the next pass and reset read progress when the Data connection changes, without persisting a checkpoint or changing outcome eligibility.
+
 ## [0.4.59] - 2027-01-01
 ### Added
 - Add a nullable observation binding for future coordinated conversion, retaining the native Loader definition digest separately from its stored graph revision. Legacy routes remain unbound.

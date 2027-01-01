@@ -436,11 +436,34 @@ module Legion
                                             .where(tasks[:status] => %w[task.completed task.failed task.exception], tasks[:cancelled_at] => nil)
                                             .exclude(tasks[:parent_id] => nil).exclude(routes[:observation_binding] => nil).exclude(signals.exists)
                                             .select(tasks[:id], tasks[:status], runners[:namespace].as(:runner_class), functions[:name].as(:function))
-                                            .distinct.order(tasks[:id]).limit(limit).naked.all
-            rows.sum do |row|
+            missing_observation_candidates(rows: rows, limit: limit).sum do |row|
               record_outcome(task_id: row[:id], status: row[:status], outcome: task_outcome(status: row[:status]),
                              runner_class: row[:runner_class], function: row[:function])[:recorded]
             end
+          end
+
+          def missing_observation_candidates(rows:, limit:)
+            model = Legion::Data::Model::Task
+            scan = Thread.current.thread_variable_get(:legion_synapse_observation_scan)
+            scan = reset_observation_scan(model: model) unless scan && scan[:db].equal?(model.db)
+            candidates = observation_scan_rows(rows: rows, limit: limit, scan: scan)
+            if candidates.empty?
+              scan = reset_observation_scan(model: model)
+              candidates = observation_scan_rows(rows: rows, limit: limit, scan: scan)
+            end
+            scan[:after] = candidates.last[:id] unless candidates.empty?
+            candidates
+          end
+
+          def reset_observation_scan(model:)
+            scan = { db: model.db, after: 0, through: model.max(:id) || 0 }
+            Thread.current.thread_variable_set(:legion_synapse_observation_scan, scan)
+          end
+
+          def observation_scan_rows(rows:, limit:, scan:)
+            id = Sequel[:tasks][:id]
+            rows.where(id > scan[:after]).where(id <= scan[:through])
+                .distinct.order(id).limit(limit).naked.all
           end
 
           def recovery_pending(tasks:, signals:, routes:)
