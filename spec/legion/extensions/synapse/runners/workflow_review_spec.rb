@@ -3,6 +3,7 @@
 require 'spec_helper'
 require 'legion/extensions/synapse/client'
 require 'legion/extensions/synapse/integration'
+require 'legion/extensions/synapse/workflow/gaia_review'
 
 RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow review' do
   subject(:client) { Legion::Extensions::Synapse::Client.new }
@@ -68,6 +69,8 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
   def task_tables
     table(model: 'Relationship', name: :relationships) do
       primary_key :id
+      Integer :chain_id
+      TrueClass :debug, default: false
       Integer :trigger_id
       Integer :action_id
       String :name
@@ -139,6 +142,167 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
 
   def history(tenant_id: tenant, **)
     Legion::Extensions::Synapse::Client.new.workflow_reviews(tenant_id: tenant_id, since: Time.now - 3600, limit: 10)
+  end
+
+  context 'when previewing an observation conversion' do
+    let(:wrapper) { Legion::Extensions::Synapse::Helpers::RelationshipWrapper }
+    let(:condition) { Legion::JSON.dump({ all: [{ fact: 'results.outcome', operator: 'equal', value: 'accepted' }] }) }
+    let(:mapping) { '$.results.dispatch' }
+    let(:edge) do
+      relationship = Legion::Data::Model::Relationship[workflow.relationship_id]
+      Legion::Data::Model::Runner.each { |runner| runner.update(name: runner.namespace.split('::').last.downcase) }
+      relationship
+    end
+
+    before do
+      table(model: 'Chain', name: :chains) do
+        primary_key :id
+        String :name
+        TrueClass :active, default: true
+      end
+      DB.alter_table(:runners) { add_column :name, String }
+      Legion::Data::Model::Relationship.set_dataset(:relationships)
+      Legion::Data::Model::Runner.set_dataset(:runners)
+      Legion::Data::Model::Chain.insert(id: 7, name: 'example.workflow')
+      allow(Legion::Data::Models).to receive(:loaded_models).and_return(%w[extension runner function relationship task chain])
+    end
+
+    %i[attention transform].each do |learned|
+      it "retains the existing edge and proven #{learned} while preview is unavailable" do
+        if learned == :transform
+          edge.update(conditions: condition)
+          change = Legion::JSON.dump({ template: mapping, engine: 'jsonpath' })
+        else
+          edge.update(transformation: mapping, engine: 'jsonpath')
+          change = condition
+        end
+        expect(client.mutate(synapse_id: workflow.id, mutation_type: "#{learned}_adjusted",
+                             changes: { learned => change }, trigger: 'manual')).to include(success: true)
+        before = [edge.values.dup, workflow.refresh.values.dup, workflow.mutations.map(&:values)]
+
+        result = wrapper.conversion(relationship_id: edge.id, chain_id: 7, expected_revision: 'selected-revision')
+
+        expect(result).to include(success: false, reason: :unavailable, relationship_id: edge.id, synapse_id: workflow.id, chain_id: 7)
+        expect(result[:before]).to include(id: edge.id, chain_id: nil)
+        expect(result[:after]).to include(id: edge.id, chain_id: 7, relationship_type: 'chain', allow_new_chains: false,
+                                          conditions: condition, transformation: mapping, engine: 'jsonpath')
+        expect(result[:provenance]).to include(learned => :mutation)
+        expect(result[:loader_preview]).to include(success: false, error: :loader_unavailable)
+        expect([edge.refresh.values, workflow.refresh.values, workflow.mutations.map(&:values)]).to eq(before)
+      end
+    end
+
+    it 'holds duplicate wrappers without proposing another relationship identity' do
+      route = workflow
+      edge
+      Legion::Extensions::Synapse::Data::Model::Synapse.create(route.values.except(:id))
+      result = wrapper.conversion(relationship_id: edge.id, chain_id: 7, expected_revision: 'selected-revision')
+      expect(result).to include(success: false, reason: :conflict, relationship_id: edge.id)
+      expect(result[:conflicts]).to include(:synapse_id)
+      expect(Legion::Data::Model::Relationship.count).to eq(1)
+    end
+
+    it 'keeps a three-field binding unverified without the distinct native stored revision' do
+      edge.update(chain_id: 7, allow_new_chains: false)
+      workflow.update(observation_binding: Legion::JSON.dump({ chain_id: 7, definition_digest: 'a' * 64, after_task_id: 0 }))
+      before = workflow.values.dup
+
+      expect(wrapper.status(relationship_id: edge.id)).to include(success: false, reason: :unverified_binding)
+      expect(wrapper.effective_rules(synapse: workflow.values)).to be_nil
+      expect(wrapper.enroll(relationship_id: edge.id)).to include(success: false, reason: :unverified_binding)
+      expect(workflow.refresh.values).to eq(before)
+      expect(signals.count).to eq(0)
+    end
+
+    it 'preserves an existing unkeyed attachment and normal legacy scoring without another observation' do
+      job = delivery(route: workflow, status: 'task.completed')
+      signal = job[:signal]
+      signal.update(evaluation_key: nil, downstream_outcome: nil, success_credit_pending: true)
+      before = [signal.values.dup, workflow.refresh.values.dup]
+      integration = Legion::Extensions::Synapse::Integration
+
+      expect(integration.observation(task_id: job[:task].id)).to be_nil
+      expect(integration.record_observation!(task_id: job[:task].id, runner_class: destination, function: 'submit'))
+        .to include(recorded: false, reason: :legacy_observation_exists, signal_id: signal.id)
+      expect([signal.refresh.values, workflow.refresh.values]).to eq(before)
+      expect(integration.attach_task(signal_id: nil, task_id: job[:task].id, runner_class: destination, function: 'submit')).to be_nil
+
+      2.times do |index|
+        expect(integration.record_outcome(task_id: job[:task].id, outcome: :success, status: 'task.completed',
+                                          runner_class: destination, function: 'submit')).to eq(recorded: index.zero? ? 1 : 0)
+      end
+      expect(signal.refresh.values).to include(task_id: job[:task].id, evaluation_key: nil, downstream_outcome: 'success')
+      expect(signals.count).to eq(1)
+      expect(workflow.refresh.confidence).to be_within(0.00001).of(0.72)
+      expect(integration.recover_outcomes(limit: 5)).to eq(recorded: 0)
+    end
+  end
+
+  context 'when the owned workflow policy is used directly' do
+    let(:policy) { Legion::Extensions::Synapse::Workflow::GaiaReview }
+    let(:registered_review) do
+      route = review_route
+      Legion::Data::Model::Runner.each do |runner|
+        name = runner.namespace.split('::').last.gsub(/([a-z])([A-Z])/, '\1_\2').downcase
+        Legion::Data::Model::Runner.where(id: runner.id).update(name: name, queue: name, routing_key: "synapse.#{name}")
+        Legion::Data::Model::Extension.where(id: runner.extension_id)
+                                      .update(namespace: runner.namespace.partition('::Runners::').first, exchange: 'synapse')
+      end
+      route
+    end
+
+    around do |example|
+      Legion::Settings.with_overlay(data: { tenant_id: nil }) { example.run }
+    end
+
+    before do
+      DB.alter_table(:extensions) do
+        add_column :namespace, String
+        add_column :tenant_id, String
+        add_column :exchange, String
+      end
+      DB.alter_table(:runners) do
+        add_column :name, String
+        add_column :tenant_id, String
+        add_column :queue, String
+        add_column :routing_key, String
+      end
+      DB.alter_table(:functions) { add_column :tenant_id, String }
+      Legion::Data::Model::Extension.set_dataset(:extensions)
+      Legion::Data::Model::Runner.set_dataset(:runners)
+      Legion::Data::Model::Function.set_dataset(:functions)
+    end
+
+    it 'reads existing status and history without Tasker registration or graph/enrollment writes' do
+      route = registered_review
+      edge = Legion::Data::Model::Relationship[route.relationship_id]
+      before = [edge.values.dup, route.values.dup, signals.count]
+
+      expect(policy.new(mode: :status).call).to include(success: true, status: :enabled, changed: false,
+                                                        relationship_id: edge.id, synapse_id: route.id)
+      expect(policy.new(mode: :history).call).to include(success: true, reviews: [], challenges: [])
+      expect([edge.refresh.values, route.refresh.values, signals.count]).to eq(before)
+    end
+
+    it 'reports the missing native Loader and retains the same row and history' do
+      edge = Legion::Data::Model::Relationship[registered_review.relationship_id]
+      before = edge.values.dup
+      expect { policy.new(mode: :disable).call }.to raise_error(policy::Conflict, /Loader is unavailable/)
+      expect(edge.refresh.values).to eq(before)
+
+      edge.update(active: false, status: 'inactive')
+      before = edge.values.dup
+      expect { policy.new(mode: :enable).call }.to raise_error(policy::Conflict, /Loader is unavailable/)
+      expect(policy.new(mode: :enable, dry_run: true).call).to include(status: :disabled, action: :enable, changed: false)
+      expect(edge.refresh.values).to eq(before)
+    end
+
+    it 'reports unavailable history instead of inventing an empty successful observation' do
+      registered_review
+      Legion::Settings.with_overlay(extensions: { synapse: { workflow_review: { enabled: false } } }) do
+        expect { policy.new(mode: :history).call }.to raise_error(policy::Conflict, /history is unavailable/)
+      end
+    end
   end
 
   context 'when a registered Tasker relationship declares rules' do

@@ -22,10 +22,11 @@ RSpec.describe 'Synapse data models' do
       require 'sequel'
       db = Sequel.sqlite
       Sequel.extension :migration
-      Sequel::Migrator.run(db, 'lib/legion/extensions/synapse/data/migrations')
+      Sequel::Migrator.run(db, 'lib/legion/extensions/synapse/data/migrations', target: 13)
       Sequel::Model.db = db
       synapse_id = db[:synapses].insert(id: 41, confidence: 0.7)
       signal_id = db[:synapse_signals].insert(id: 73, synapse_id: synapse_id, evaluation_key: 'retained-occurrence')
+      Sequel::Migrator.run(db, 'lib/legion/extensions/synapse/data/migrations')
       tables.each do |name, table|
         model = models.const_get(name, false)
         abort 'table binding changed' unless model.table_name == table && model.db.equal?(db) && model.primary_key == :id
@@ -33,6 +34,7 @@ RSpec.describe 'Synapse data models' do
       signal = models::SynapseSignal[signal_id]
       abort 'existing identity changed' unless signal.id == 73 && signal.synapse.id == 41 && signal.synapse.confidence == 0.7
       abort 'existing occurrence changed' unless signal.evaluation_key == 'retained-occurrence'
+      abort 'legacy route acquired a binding' unless signal.synapse.observation_binding.nil?
       abort 'legacy namespace retained' if defined?(Legion::Data::Model::Synapse)
     RUBY
     stdout, stderr, status = Open3.capture3(RbConfig.ruby, '-Ilib', '-e', script)
@@ -88,6 +90,10 @@ RSpec.describe 'Synapse data models' do
     it 'synapses has expected columns' do
       cols = DB.schema(:synapses).map { |c| c[0] }
       expect(cols).to include(:id, :routing_strategy, :confidence, :status, :origin, :version, :created_at)
+    end
+
+    it 'leaves observation binding nullable for existing unconverted routes' do
+      expect(DB.schema(:synapses).to_h.fetch(:observation_binding)).to include(type: :string, allow_null: true, default: nil)
     end
 
     it 'synapse_mutations has expected columns' do

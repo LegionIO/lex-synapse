@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.59] - 2027-01-01
+### Added
+- Add a nullable observation binding for future coordinated conversion, retaining the native Loader definition digest separately from its stored graph revision. Legacy routes remain unbound.
+- Preview existing relationship conversions without graph or enrollment writes. Preserve their IDs, declared and mutation-proven rules, scope and cutoff; report unsupported native adoption instead of creating a replacement.
+- Observe genuine bound tasks through the existing listener and bounded recovery. Preserve existing signals and attachments, validate saved native attempts and child keys, and leave ambiguous legacy overlap unassessed without adding locks, transaction modes or retries.
+- Add the owned review policy using normal native workflow operations and actual committed receipts. Standalone clients retain their existing behavior without a runtime `legionio` dependency.
+
 ## [0.4.58] - 2026-12-31
 ### Fixed
 - Restore the framework's extension-local model namespace, `Legion::Extensions::Synapse::Data::Model`, and remove the custom model namespace selector. Update Synapse callers and associations together while preserving the existing tables, IDs, migrations and operation interfaces.

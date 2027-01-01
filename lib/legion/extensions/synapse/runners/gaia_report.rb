@@ -49,7 +49,7 @@ module Legion
 
           def review_workflow(status:, task_id:, parent_id:, master_id: nil, **context)
             Legion::Extensions::Synapse::Helpers::WorkflowReview.new.review(
-              status: status, task_id: task_id, parent_id: parent_id, master_id: master_id, **context.slice(:tenant_id)
+              status: status, task_id: task_id, parent_id: parent_id, master_id: master_id, **context.slice(:tenant_id, :attempt_id, :execution_token)
             )
           end
 

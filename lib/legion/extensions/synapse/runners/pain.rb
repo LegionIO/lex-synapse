@@ -97,11 +97,19 @@ module Legion
 
           def record_failure(synapse:, task_id:, signal_id:)
             synapse.db.transaction do
+              overlap = Legion::Extensions::Synapse::Data::Model::SynapseSignal.observation_overlap?(
+                synapse_id: synapse.id, task_id: task_id, signal_id: signal_id
+              )
               if signal_id
                 changed = Legion::Extensions::Synapse::Helpers::WorkflowReview.signals_awaiting_failure
                                                                               .where(id: signal_id, synapse_id: synapse.id, task_id: task_id)
                                                                               .update(downstream_outcome: 'failed', success_credit_pending: false)
                 next if changed.zero?
+
+                if overlap
+                  log.warn("observation outcome unassessed signal_id=#{signal_id} task_id=#{task_id} reason=legacy_overlap")
+                  next
+                end
               else
                 Legion::Extensions::Synapse::Data::Model::SynapseSignal.create(
                   synapse_id: synapse.id, passed_attention: true, transform_success: true, downstream_outcome: 'failed'

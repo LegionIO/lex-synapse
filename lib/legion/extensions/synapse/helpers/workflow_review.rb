@@ -57,6 +57,10 @@ module Legion
             return false unless parent_id.is_a?(Integer) && parent_id > @after_task_id
             return false unless evaluation_key == "task:#{parent_id}:relationship:#{synapse[:relationship_id]}:child:0"
 
+            if !synapse[:observation_binding].nil? && !bound_review_ready?(synapse: synapse, review_task: review_task, evaluation_key: evaluation_key)
+              return false
+            end
+
             source = Legion::Data::Model::Task.where(id: parent_id, function_id: synapse[:source_function_id], tenant_id: review_task[:tenant_id],
                                                      status: 'task.completed', cancelled_at: nil)
             ready_receipt?(value: source.get(:results))
@@ -66,6 +70,8 @@ module Legion
             skipped = { success: false, status: 'task.skipped', reason: :unverified_review }
             return skipped unless status == 'ready' && task_id.is_a?(Integer) && parent_id.is_a?(Integer)
             return skipped unless available? && review_route_id && parent_id > @after_task_id
+
+            return skipped unless observe_review!(task_id: task_id, status: status, context: context)
 
             row = review_deliveries.where(Sequel[:tasks][:id] => task_id, Sequel[:tasks][:status] => %w[task.queued task.running],
                                           Sequel[:synapse_signals][:downstream_outcome] => nil).first
@@ -122,11 +128,13 @@ module Legion
             wrapper = Legion::Extensions::Synapse::Helpers::RelationshipWrapper
             ids = Legion::Data::Model::Relationship.where(
               name: Legion::Extensions::Synapse::Helpers::RelationshipWrapper::REVIEW_NAME,
-              relationship_type: Legion::Extensions::Synapse::Helpers::RelationshipWrapper::REVIEW_TYPE, active: true
+              relationship_type: [Legion::Extensions::Synapse::Helpers::RelationshipWrapper::REVIEW_TYPE, 'chain'], active: true
             ).limit(2).select_map(:id)
             return unless ids.one?
 
             status = wrapper.status(relationship_id: ids.first)
+            return unless status[:success]
+
             @after_task_id = status.fetch(:after_task_id, 0)
             @review_route_id = status[:synapse_id]
           end
@@ -174,7 +182,14 @@ module Legion
 
           def valid_key?(row:, **)
             key = row[:evaluation_key]
-            if row[:relationship_type] == Legion::Extensions::Synapse::Helpers::TechnicalCanary::TYPE
+            route = Legion::Extensions::Synapse::Data::Model::Synapse[row[:synapse_id]]
+            if route && !route.values[:observation_binding].nil?
+              require 'legion/extensions/synapse/integration'
+              evidence = Legion::Extensions::Synapse::Integration.observation(task_id: row[:task_id])
+              return false unless evidence && evidence[:synapse_id] == row[:synapse_id] && evidence[:evaluation_key] == key
+            end
+            if row[:relationship_type] == Legion::Extensions::Synapse::Helpers::TechnicalCanary::TYPE ||
+               row[:relationship_name] == Legion::Extensions::Synapse::Helpers::TechnicalCanary::NAME
               return !Legion::Extensions::Synapse::Helpers::TechnicalCanary.measured_repository(row: row).nil?
             end
 
@@ -273,6 +288,35 @@ module Legion
           end
 
           private
+
+          def bound_review_ready?(synapse:, review_task:, evaluation_key:)
+            require 'legion/extensions/synapse/integration'
+            evidence = Legion::Extensions::Synapse::Integration.observation(task_id: review_task[:task_id])
+            return false unless evidence && evidence[:synapse_id] == synapse[:id] && evidence[:evaluation_key] == evaluation_key
+
+            child = Legion::Data::Model::Task[evidence[:task_id]]
+            return false unless child[:function_args].is_a?(String) && json_load(child[:function_args]) == { success: true, status: 'ready' }
+
+            true
+          end
+
+          def observe_review!(task_id:, status:, context:)
+            route = Legion::Extensions::Synapse::Data::Model::Synapse[review_route_id]
+            unless route.values[:observation_binding].nil?
+              require 'legion/extensions/synapse/integration'
+              evidence = Legion::Extensions::Synapse::Integration.observation(task_id: task_id, **context.slice(:attempt_id, :execution_token))
+              return false unless evidence && ready?(synapse: route.values, payload: { status: status },
+                                                     review_task: evidence, evaluation_key: evidence[:evaluation_key])
+
+              Legion::Extensions::Synapse::Integration.record_observation!(
+                task_id: task_id, runner_class: Legion::Extensions::Synapse::Helpers::RelationshipWrapper::REVIEW_TARGET,
+                function: Legion::Extensions::Synapse::Helpers::RelationshipWrapper::REVIEW_FUNCTION,
+                **context.slice(:attempt_id, :execution_token)
+              )
+            end
+
+            true
+          end
 
           def repository_scope(rows:, repository:, tenant_id:)
             return rows unless repository
@@ -377,8 +421,11 @@ module Legion
           def measurement_fields
             edges = Sequel[:relationships]
             # Keep ordinary business results out of the technical review.
-            condition = { edges[:relationship_type] => Legion::Extensions::Synapse::Helpers::TechnicalCanary::TYPE }
-            [edges[:relationship_type], edges[:name].as(:relationship_name), Sequel[:tasks][:status].as(:target_status),
+            canary = Legion::Extensions::Synapse::Helpers::TechnicalCanary
+            condition = { edges[:relationship_type] => [canary::TYPE, 'chain'], edges[:name] => canary::NAME,
+                          Sequel[:source][:namespace] => canary::SOURCE, Sequel[:source][:name] => 'collect',
+                          Sequel[:target][:namespace] => canary::TARGET, Sequel[:target][:name] => 'evaluate_change' }
+            [edges[:relationship_type], edges[:name].as(:relationship_name), edges[:chain_id], Sequel[:tasks][:status].as(:target_status),
              Sequel[:source][:namespace].as(:source_runner), Sequel[:source][:name].as(:source_function),
              Sequel.case({ condition => Sequel[:parents][:results] }, nil).as(:canary_source),
              Sequel.case({ condition => Sequel[:tasks][:function_args] }, nil).as(:canary_input),

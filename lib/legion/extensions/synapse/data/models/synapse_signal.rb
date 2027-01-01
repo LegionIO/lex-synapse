@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'sequel'
+require 'digest'
+require 'legion/json'
 
 module Legion
   module Extensions
@@ -25,6 +27,28 @@ module Legion
             def self.unscored(**)
               where(Sequel.|({ downstream_outcome: nil }, { downstream_outcome: NEUTRAL_OUTCOMES }))
             end
+
+            def self.result_digest(payload:, **)
+              Digest::SHA256.hexdigest(Legion::JSON.dump(ordered_result(value: payload)))
+            end
+
+            def self.observation_overlap?(synapse_id:, task_id:, signal_id:, **)
+              return false unless task_id
+
+              route = Legion::Extensions::Synapse::Data::Model::Synapse[synapse_id]
+              return false unless route && !route.values[:observation_binding].nil?
+
+              where(synapse_id: synapse_id, task_id: task_id).exclude(id: signal_id).any?
+            end
+
+            def self.ordered_result(value:)
+              case value
+              when Hash then value.sort_by { |key, _| key.to_s }.to_h { |key, field| [key, ordered_result(value: field)] }
+              when Array then value.map { |field| ordered_result(value: field) }
+              else value
+              end
+            end
+            private_class_method :ordered_result
           end
         end
       end
