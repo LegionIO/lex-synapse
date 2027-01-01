@@ -1,0 +1,53 @@
+# frozen_string_literal: true
+
+require 'spec_helper'
+require 'stringio'
+$LOAD_PATH.unshift(File.expand_path('../../../../support/host_cli', __dir__))
+require 'legion/extensions/synapse/cli/gaia_review'
+
+RSpec.describe Legion::Extensions::Synapse::CLI::GaiaReview do
+  def capture_output
+    previous_stdout = $stdout
+    previous_stderr = $stderr
+    $stdout = StringIO.new
+    $stderr = StringIO.new
+    yield
+    $stdout.string + $stderr.string
+  ensure
+    $stdout = previous_stdout
+    $stderr = previous_stderr
+  end
+
+  it 'registers the first-class enable dry-run controls through Thor help' do
+    output = capture_output { described_class.start(%w[help enable]) }
+
+    expect(output).to include('Usage:', '--dry-run', '--expected-revision', '--chain-id', '--relationship-ids')
+  end
+
+  it 'runs status and history with no relationship selection' do
+    %w[status history].each do |command|
+      policy = instance_double(Legion::Extensions::Synapse::Workflow::GaiaReview, call: { success: true, status: :enabled })
+      allow(Legion::Extensions::Synapse::Workflow::GaiaReview).to receive(:new).and_return(policy)
+      allow(Legion::Data::Models).to receive(:loaded_models).and_return(%w[extension runner function relationship task chain])
+
+      capture_output { described_class.start([command, '--json']) }
+
+      expect(Legion::Extensions::Synapse::Workflow::GaiaReview).to have_received(:new).with(mode: command.to_sym, dry_run: false)
+      expect(policy).to have_received(:call).with(expected_revision: nil, chain_id: nil, relationship_ids: [])
+    end
+  end
+
+  it 'keeps explicit enable IDs while parsing a dry run read-only' do
+    policy = instance_double(Legion::Extensions::Synapse::Workflow::GaiaReview, call: { success: true, status: :proposed })
+    allow(Legion::Extensions::Synapse::Workflow::GaiaReview).to receive(:new).and_return(policy)
+    allow(Legion::Data::Models).to receive(:loaded_models).and_return(%w[extension runner function relationship task chain])
+
+    capture_output do
+      described_class.start(['enable', '--dry-run', '--chain-id', '2', '--relationship-ids', '41',
+                             '--expected-revision', 'r0', '--json'])
+    end
+
+    expect(Legion::Extensions::Synapse::Workflow::GaiaReview).to have_received(:new).with(mode: :enable, dry_run: true)
+    expect(policy).to have_received(:call).with(expected_revision: 'r0', chain_id: 2, relationship_ids: [41])
+  end
+end

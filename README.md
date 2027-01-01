@@ -371,10 +371,10 @@ The host and Executive must persist a successful `ready` receipt on the complete
 goal task. Inspect and preview the dedicated review relationship before enabling it.
 
 ```sh
-legionio workflow gaia-review --status
-legionio workflow gaia-review --dry-run
-legionio workflow gaia-review --enable
-legionio workflow gaia-review --history --json
+legionio workflow gaia-review status
+legionio workflow gaia-review enable --dry-run
+legionio workflow gaia-review enable
+legionio workflow gaia-review history --json
 ```
 
 Tick already runs the local Executive goal. When it reaches `ready`, Tasker
@@ -383,6 +383,10 @@ delivers the status through `gaia.workflow.review` to
 has no MCP tool. Synapse verifies the parent receipt, child IDs, active
 relationship, target and evaluation key before measuring other enrolled routes.
 It uses the exact task tenant. An omitted tenant selects only unscoped tasks.
+
+After the Host extracts its legacy command, callers using
+`require 'legion/workflow/gaia_review'` receive the same Synapse-owned workflow
+policy. The compatibility entry leaves an already loaded Host definition intact.
 
 ```ruby
 report = client.workflow_reviews(since: Time.now - 3600, limit: 5)

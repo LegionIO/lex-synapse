@@ -1,8 +1,6 @@
 # frozen_string_literal: true
 
 require 'thor'
-require 'legion/cli/connection'
-require 'legion/cli/output'
 require 'legion/logging/helper'
 require 'legion/extensions/synapse/workflow/gaia_review'
 
@@ -18,7 +16,33 @@ module Legion
           class_option :json, type: :boolean, default: false, desc: 'Output as JSON'
           class_option :no_color, type: :boolean, default: false, desc: 'Disable color output'
           class_option :config_dir, type: :string, desc: 'Config directory path'
-          check_unknown_options! only: [:gaia_review]
+          desc 'status', 'Inspect the existing workflow without changing it'
+          def status(**)
+            execute_review(mode: :status)
+          end
+
+          desc 'history', 'Show verified reviews and delivery grades'
+          def history(**)
+            execute_review(mode: :history)
+          end
+
+          desc 'enable', 'Enable the review through the native workflow Loader'
+          option :dry_run, type: :boolean, default: false, desc: 'Preview without writing'
+          option :expected_revision, type: :string, desc: 'Current native stored graph revision'
+          option :chain_id, type: :numeric, desc: 'Existing target chain for the review relationship'
+          option :relationship_ids, type: :array, default: [], desc: 'Existing review relationship IDs to retain'
+          def enable(**)
+            execute_review(mode: :enable)
+          end
+
+          desc 'disable', 'Disable the review while retaining identities and history'
+          option :dry_run, type: :boolean, default: false, desc: 'Preview without writing'
+          option :expected_revision, type: :string, desc: 'Current native stored graph revision'
+          option :chain_id, type: :numeric, desc: 'Existing target chain for the review relationship'
+          option :relationship_ids, type: :array, default: [], desc: 'Existing review relationship IDs to retain'
+          def disable(**)
+            execute_review(mode: :disable)
+          end
 
           desc 'gaia-review', 'Inspect or enable the ready-goal review through Tasker and Synapse'
           option :status, type: :boolean, desc: 'Inspect the existing workflow without changing it (default)'
@@ -30,27 +54,39 @@ module Legion
           option :chain_id, type: :numeric, desc: 'Existing target chain for the review relationship'
           option :relationship_ids, type: :array, default: [], desc: 'Existing review relationship IDs to retain'
           def gaia_review(**)
-            out = Legion::CLI::Output::Formatter.new(json:  options[:json] || parent_options&.[](:json),
-                                                     color: !(options[:no_color] || parent_options&.[](:no_color)))
-            mode = selected_mode
-            configure_directory
-            plan = Legion::Extensions::Synapse::Workflow::GaiaReview.new(mode: mode, dry_run: options[:dry_run] == true)
-            result = Legion::CLI::Connection.with_shared_data(read_only: %i[status history].include?(mode) || options[:dry_run] == true) do
-              required = %w[extension runner function relationship task chain]
-              Legion::Data.load_models unless (required - Array(Legion::Data::Models.loaded_models)).empty?
-              plan.call(expected_revision: options[:expected_revision], chain_id: positive_id(value: options[:chain_id], name: 'chain_id'),
-                        relationship_ids: options[:relationship_ids].map { |id| positive_id(value: id, name: 'relationship_ids') })
-            end
-            render_result(out: out, mode: mode, result: result)
-            raise SystemExit, 1 unless result[:success]
-
-            result
-          rescue Legion::CLI::Error, Legion::Extensions::Synapse::Workflow::GaiaReview::Conflict, Sequel::DatabaseError => e
-            handle_exception(e, level: :warn, operation: :gaia_review)
-            out.error(e.message)
-            raise SystemExit, 1, cause: nil
+            execute_review(mode: selected_mode)
           end
-          default_task :gaia_review
+          default_task :status
+
+          no_commands do
+            def execute_review(mode:)
+              raise Legion::CLI::Error, 'Use --dry-run only with enable or disable' if options[:dry_run] && %i[status history].include?(mode)
+
+              require 'legion/cli/connection'
+              require 'legion/cli/output'
+
+              out = Legion::CLI::Output::Formatter.new(json:  options[:json] || parent_options&.[](:json),
+                                                       color: !(options[:no_color] || parent_options&.[](:no_color)))
+              configure_directory
+              plan = Legion::Extensions::Synapse::Workflow::GaiaReview.new(mode: mode, dry_run: options[:dry_run] == true)
+              result = Legion::CLI::Connection.with_shared_data(read_only: %i[status history].include?(mode) || options[:dry_run] == true) do
+                required = %w[extension runner function relationship task chain]
+                Legion::Data.load_models unless (required - Array(Legion::Data::Models.loaded_models)).empty?
+                plan.call(expected_revision: options[:expected_revision], chain_id: positive_id(value: options[:chain_id], name: 'chain_id'),
+                          relationship_ids: Array(options[:relationship_ids]).map { |id| positive_id(value: id, name: 'relationship_ids') })
+              end
+              render_result(out: out, mode: mode, result: result)
+              raise SystemExit, 1 unless result[:success]
+
+              result
+            rescue Legion::CLI::Error, Legion::Extensions::Synapse::Workflow::GaiaReview::Conflict, Sequel::DatabaseError => e
+              handle_exception(e, level: :warn, operation: :gaia_review)
+              out.error(e.message)
+              raise SystemExit, 1, cause: nil
+            end
+
+            private :execute_review
+          end
 
           no_commands do
             def render_result(out:, mode:, result:)
