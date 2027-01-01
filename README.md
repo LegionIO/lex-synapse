@@ -686,7 +686,7 @@ LLM tool discovery.
 
 ## Dependencies
 
-- `legion-data` >= 1.6.25 with migration 071 for the relationship's transformation engine
+- `legion-data` >= 1.7.3 with migration 071 for the relationship's transformation engine and native task idempotency keys
 - `legion-settings` >= 1.4.5
 - `legion-logging` >= 1.5.0
 - `legion-transport` >= 1.4.32

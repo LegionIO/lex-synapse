@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.62] - 2027-01-01
+### Fixed
+- Require the published legion-data task idempotency API used to verify native observed children, so unsupported older Data releases cannot load the observer path.
+
 ## [0.4.61] - 2027-01-01
 ### Added
 - Transfer the GAIA workflow review command to Synapse's host CLI registration. Keep the legacy Host command binding dormant until coordinated extraction; status, history and dry-run read shared Data without writes, while explicit enable and disable use the native Loader and writable shared Data.
