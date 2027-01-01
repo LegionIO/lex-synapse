@@ -36,4 +36,5 @@ Gem::Specification.new do |spec|
   spec.add_dependency 'legion-transport', '>= 1.4.32'
   spec.add_dependency 'lex-conditioner', '>= 0.3.0'
   spec.add_dependency 'lex-transformer', '>= 0.3.0'
+  spec.add_dependency 'thor', '>= 1.3'
 end

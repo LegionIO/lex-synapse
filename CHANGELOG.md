@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.61] - 2027-01-01
+### Added
+- Transfer the GAIA workflow review command to Synapse's host CLI registration. Keep the legacy Host command binding dormant until coordinated extraction; status, history and dry-run read shared Data without writes, while explicit enable and disable use the native Loader and writable shared Data.
+
 ## [0.4.60] - 2027-01-01
 ### Fixed
 - Rotate each worker's bounded missing-observation scan through a fixed task boundary so older unavailable evidence cannot starve later work. Revisit held rows on the next pass and reset read progress when the Data connection changes, without persisting a checkpoint or changing outcome eligibility.

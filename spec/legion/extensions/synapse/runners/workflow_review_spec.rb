@@ -4,6 +4,9 @@ require 'spec_helper'
 require 'legion/extensions/synapse/client'
 require 'legion/extensions/synapse/integration'
 require 'legion/extensions/synapse/workflow/gaia_review'
+require 'legion/data/connection'
+require 'digest'
+require 'tmpdir'
 
 RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow review' do
   subject(:client) { Legion::Extensions::Synapse::Client.new }
@@ -31,7 +34,34 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
   end
 
   around do |example|
-    Legion::Extensions::Synapse::Data::Model::Synapse.db.transaction(rollback: :always) { example.run }
+    if example.metadata[:file_backed]
+      with_file_backed_synapse_data { example.run }
+    else
+      Legion::Extensions::Synapse::Data::Model::Synapse.db.transaction(rollback: :always) { example.run }
+    end
+  end
+
+  def with_file_backed_synapse_data
+    models = %i[Synapse SynapseChallenge SynapseMutation SynapseProposal SynapseSignal].map do |name|
+      Legion::Extensions::Synapse::Data::Model.const_get(name, false)
+    end
+    original = models.to_h { |model| [model, model.dataset] }
+    original_default = Sequel::Model.db
+    original_connection = Legion::Data::Connection.sequel
+    Dir.mktmpdir('synapse-review-spec-') do |directory|
+      database = Sequel.sqlite(File.join(directory, 'synapse.sqlite'), max_connections: 8, timeout: 5000)
+      migrations = File.expand_path('../../../../../lib/legion/extensions/synapse/data/migrations', __dir__)
+      Sequel::Migrator.run(database, migrations)
+      Sequel::Model.db = database
+      Legion::Data::Connection.sequel = database
+      models.each { |model| model.set_dataset(database[original.fetch(model).first_source]) }
+      yield
+    ensure
+      models.each { |model| model.set_dataset(original.fetch(model)) }
+      Sequel::Model.db = original_default
+      Legion::Data::Connection.sequel = original_connection
+      database.disconnect
+    end
   end
 
   before do
@@ -259,6 +289,125 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
       expect(inspected.size).to eq(3)
       expect(signals.count).to eq(0)
       expect([route.refresh.values, children.map { |child| child.refresh.values }]).to eq(before)
+    end
+  end
+
+  context 'with a persisted observer-bound child', file_backed: true do
+    let(:integration) { Legion::Extensions::Synapse::Integration }
+    let(:wrapper) { Legion::Extensions::Synapse::Helpers::RelationshipWrapper }
+    let(:binding) { { chain_id: 7, definition_digest: 'a' * 64, revision: 'b' * 64, after_task_id: 100 } }
+
+    around do |example|
+      Legion::Settings.with_overlay(data: { tenant_id: tenant }) { example.run }
+    end
+
+    before do
+      table(model: 'Chain', name: :chains) do
+        primary_key :id
+        String :name
+        TrueClass :active, default: true
+      end
+      tasks.db.alter_table(:tasks) { add_column :idempotency_key, String }
+      tasks.set_dataset(:tasks)
+      allow(tasks).to receive(:idempotency_key_for) { |key| Digest::SHA256.hexdigest(Legion::JSON.dump(key)) }
+      allow(Legion::Data::Models).to receive(:loaded_models).and_return(%w[extension runner function relationship task chain])
+      Legion::Data::Model::Chain.insert(id: 7, name: 'selected.workflow')
+      route = workflow
+      Legion::Data::Model::Relationship.where(id: route.relationship_id)
+                                       .update(chain_id: 7, relationship_type: 'chain', allow_new_chains: false,
+                                               options: Legion::JSON.dump({ after_task_id: 100 }))
+      route.update(observation_binding: Legion::JSON.dump(binding))
+      allow(wrapper).to receive(:status).with(relationship_id: route.relationship_id).and_return(success: true)
+      allow(wrapper).to receive(:observation_binding).and_return(binding)
+    end
+
+    def bound_delivery(parent_id:, child_id:, parent_status: 'task.completed', child_status: 'task.completed', **)
+      route = workflow
+      target = Legion::Data::Model::Function[route.target_function_id]
+      runner = Legion::Data::Model::Runner[target.runner_id]
+      result = { value: 'retained' }
+      entry = { chain_id: 7, chain_name: 'selected.workflow', root_function_id: route.source_function_id,
+                scope_kind: nil, scope_ref: nil, tenant_id: tenant, graph_revision: 'tasker-snapshot' }
+      parent_claim = { attempt_id: "parent-#{parent_id}", execution_token: "parent-token-#{parent_id}" }
+      tasks.insert(id: parent_id, function_id: route.source_function_id, status: parent_status, tenant_id: tenant,
+                   results: Legion::JSON.dump(result), payload: Legion::JSON.dump({ entry_binding: entry, execution: parent_claim }))
+      key = "task:#{parent_id}:relationship:#{route.relationship_id}:child:0"
+      child_claim = { attempt_id: "child-#{child_id}", execution_token: "child-token-#{child_id}" }
+      options = { args: result, function_id: target.id, relationship_id: route.relationship_id,
+                  runner_class: runner.namespace, function: target.name, parent_id: parent_id,
+                  master_id: parent_id, chain_id: 7 }
+      tasks.insert(id: child_id, parent_id: parent_id, master_id: parent_id, function_id: target.id,
+                   relationship_id: route.relationship_id, status: child_status, tenant_id: tenant,
+                   function_args: Legion::JSON.dump(result), idempotency_key: tasks.idempotency_key_for(key),
+                   payload: Legion::JSON.dump({ entry_binding: entry, child_index: 0, options: options, execution: child_claim }))
+      { task: tasks[child_id], parent: tasks[parent_id], key: key, runner: runner.namespace, function: target.name,
+        attempt_id: child_claim[:attempt_id], execution_token: child_claim[:execution_token] }
+    end
+
+    it 'correlates four deliveries to one child signal and one credit' do
+      job = bound_delivery(parent_id: 101, child_id: 102)
+      evidence = integration.observation(task_id: job[:task].id, attempt_id: job[:attempt_id], execution_token: job[:execution_token])
+      expect(evidence).to include(parent_id: 101, task_id: 102, evaluation_key: job[:key])
+
+      claims = Array.new(4) do
+        integration.record_outcome(task_id: 102, outcome: :success, status: 'task.completed',
+                                   runner_class: job[:runner], function: job[:function],
+                                   attempt_id: job[:attempt_id], execution_token: job[:execution_token])
+      end
+
+      expect(claims).to eq([{ recorded: 1 }, { recorded: 0 }, { recorded: 0 }, { recorded: 0 }])
+      expect(signals.where(task_id: 102).count).to eq(1)
+      expect(signals.first(task_id: 102).values).to include(evaluation_key: job[:key], downstream_outcome: 'success')
+      expect(workflow.refresh.confidence).to be_within(0.00001).of(0.72)
+      expect(integration.recover_outcomes(limit: 4)).to eq(recorded: 0)
+    end
+
+    it 'refuses old, uncommitted, cancelled, wrong-attempt, wrong-chain and wrong-tenant children' do
+      old = bound_delivery(parent_id: 99, child_id: 102)
+      uncommitted = bound_delivery(parent_id: 103, child_id: 104, parent_status: 'task.running')
+      cancelled = bound_delivery(parent_id: 105, child_id: 106)
+      cancelled[:task].update(cancelled_at: Time.now)
+      wrong_chain = bound_delivery(parent_id: 107, child_id: 108)
+      payload = Legion::JSON.load(wrong_chain[:task][:payload])
+      wrong_chain[:task].update(payload: Legion::JSON.dump(payload.merge(entry_binding: payload[:entry_binding].merge(chain_id: 8))))
+      wrong_tenant = bound_delivery(parent_id: 109, child_id: 110)
+      wrong_tenant[:task].update(tenant_id: 'other')
+      wrong_attempt = bound_delivery(parent_id: 111, child_id: 112)
+
+      [old, uncommitted, cancelled, wrong_chain, wrong_tenant].each do |job|
+        expect(integration.observation(task_id: job[:task].id)).to be_nil
+        expect(integration.record_outcome(task_id: job[:task].id, outcome: :success, status: 'task.completed',
+                                          runner_class: job[:runner], function: job[:function])).to eq(recorded: 0)
+      end
+      expect(integration.observation(task_id: wrong_attempt[:task].id, attempt_id: 'wrong')).to be_nil
+      expect(signals.count).to eq(0)
+    end
+
+    it 'serializes duplicate event credit and withholds credit from an overlapping legacy signal' do
+      job = bound_delivery(parent_id: 101, child_id: 102)
+      gate = Queue.new
+      threads = Array.new(4) do
+        Thread.new do
+          gate.pop
+          Legion::Settings.with_overlay(data: { tenant_id: tenant }) do
+            integration.record_outcome(task_id: job[:task].id, outcome: :success, status: 'task.completed',
+                                       runner_class: job[:runner], function: job[:function],
+                                       attempt_id: job[:attempt_id], execution_token: job[:execution_token])
+          end
+        end
+      end
+      4.times { gate << true }
+      expect(threads.map(&:value).sum { |claim| claim[:recorded] }).to eq(1)
+      expect(signals.where(task_id: job[:task].id).count).to eq(1)
+      expect(workflow.refresh.confidence).to be_within(0.00001).of(0.72)
+
+      overlap = signals.create(synapse_id: workflow.id, task_id: job[:task].id, evaluation_key: 'legacy:overlap',
+                               target_runner_class: job[:runner], target_function: job[:function],
+                               passed_attention: true, transform_success: true, success_credit_pending: true)
+      expect(integration.record_outcome(task_id: job[:task].id, outcome: :success, status: 'task.completed',
+                                        runner_class: job[:runner], function: job[:function])).to eq(recorded: 1)
+      expect(overlap.refresh.downstream_outcome).to eq('success')
+      expect(workflow.refresh.confidence).to be_within(0.00001).of(0.72)
     end
   end
 
