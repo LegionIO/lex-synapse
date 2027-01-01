@@ -73,7 +73,7 @@ module Legion
                 required = %w[extension runner function relationship task chain]
                 Legion::Data.load_models unless (required - Array(Legion::Data::Models.loaded_models)).empty?
                 plan.call(expected_revision: options[:expected_revision], chain_id: positive_id(value: options[:chain_id], name: 'chain_id'),
-                          relationship_ids: options[:relationship_ids].map { |id| positive_id(value: id, name: 'relationship_ids') })
+                          relationship_ids: Array(options[:relationship_ids]).map { |id| positive_id(value: id, name: 'relationship_ids') })
               end
               render_result(out: out, mode: mode, result: result)
               raise SystemExit, 1 unless result[:success]
