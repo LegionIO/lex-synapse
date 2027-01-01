@@ -17,16 +17,25 @@ module Legion
           class_option :no_color, type: :boolean, default: false, desc: 'Disable color output'
           class_option :config_dir, type: :string, desc: 'Config directory path'
           desc 'status', 'Inspect the existing workflow without changing it'
+          option :json, type: :boolean, default: false, desc: 'Output as JSON'
+          option :no_color, type: :boolean, default: false, desc: 'Disable color output'
+          option :config_dir, type: :string, desc: 'Config directory path'
           def status(**)
             execute_review(mode: :status)
           end
 
           desc 'history', 'Show verified reviews and delivery grades'
+          option :json, type: :boolean, default: false, desc: 'Output as JSON'
+          option :no_color, type: :boolean, default: false, desc: 'Disable color output'
+          option :config_dir, type: :string, desc: 'Config directory path'
           def history(**)
             execute_review(mode: :history)
           end
 
           desc 'enable', 'Enable the review through the native workflow Loader'
+          option :json, type: :boolean, default: false, desc: 'Output as JSON'
+          option :no_color, type: :boolean, default: false, desc: 'Disable color output'
+          option :config_dir, type: :string, desc: 'Config directory path'
           option :dry_run, type: :boolean, default: false, desc: 'Preview without writing'
           option :expected_revision, type: :string, desc: 'Current native stored graph revision'
           option :chain_id, type: :numeric, desc: 'Existing target chain for the review relationship'
@@ -36,6 +45,9 @@ module Legion
           end
 
           desc 'disable', 'Disable the review while retaining identities and history'
+          option :json, type: :boolean, default: false, desc: 'Output as JSON'
+          option :no_color, type: :boolean, default: false, desc: 'Disable color output'
+          option :config_dir, type: :string, desc: 'Config directory path'
           option :dry_run, type: :boolean, default: false, desc: 'Preview without writing'
           option :expected_revision, type: :string, desc: 'Current native stored graph revision'
           option :chain_id, type: :numeric, desc: 'Existing target chain for the review relationship'

@@ -362,6 +362,34 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
       expect(integration.recover_outcomes(limit: 4)).to eq(recorded: 0)
     end
 
+    it 'persists the original complete Loader receipt while enrolling the bound route' do
+      route = workflow
+      edge = Legion::Data::Model::Relationship[route.relationship_id]
+      receipt = {
+        success:           true,
+        relationship_ids:  [edge.id],
+        chain_id:          7,
+        active:            true,
+        definition_digest: 'a' * 64,
+        revision:          'b' * 64,
+        adopted_before:    [{ before: { id: edge.id, chain_id: nil, active: false },
+                              after:  { id: edge.id, chain_id: 7, active: true } }]
+      }
+      validated = {
+        success:         true,
+        row:             edge.values.except(:created, :updated),
+        install_receipt: receipt,
+        binding:         binding
+      }
+      allow(wrapper).to receive(:validated_install_receipt).with(relationship_id: edge.id, receipt: receipt).and_return(validated)
+
+      result = wrapper.enroll(relationship_id: edge.id, install_receipt: receipt)
+
+      expect(result).to include(success: true, enrolled: true, changed: true, synapse_id: route.id)
+      expect(route.refresh.install_receipt).to eq(Legion::JSON.dump(receipt))
+      expect(wrapper.install_receipt(synapse: route.values)).to eq(receipt)
+    end
+
     it 'refuses old, uncommitted, cancelled, wrong-attempt, wrong-chain and wrong-tenant children' do
       old = bound_delivery(parent_id: 99, child_id: 102)
       uncommitted = bound_delivery(parent_id: 103, child_id: 104, parent_status: 'task.running')

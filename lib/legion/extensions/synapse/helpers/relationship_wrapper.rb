@@ -77,6 +77,26 @@ module Legion
               nil
             end
 
+            # Preserve the exact Loader receipt only when the owner supplied
+            # it during installation. Historical rows stay unavailable rather
+            # than synthesizing an inverse from current graph state.
+            def install_receipt(synapse:, **)
+              return unless Legion::Extensions::Synapse::Data::Model::Synapse.columns.include?(:install_receipt)
+
+              saved = observation_record(synapse: synapse)
+              raw = saved&.values&.[](:install_receipt)
+              return unless raw.is_a?(String)
+
+              receipt = Legion::JSON.load(raw)
+              return unless install_receipt_shape?(relationship_id: saved[:relationship_id], receipt: receipt)
+              return unless receipt[:adopted_before].is_a?(Array)
+
+              receipt
+            rescue Legion::JSON::ParseError, Sequel::DatabaseError => e
+              handle_exception(e, level: :warn, operation: :read_install_receipt)
+              nil
+            end
+
             def conversion(relationship_id:, chain_id:, expected_revision:, include_disabled: false, **)
               result = { success: false, relationship_id: relationship_id, chain_id: chain_id, synapse_id: nil,
                          before: nil, after: nil, provenance: {}, after_task_id: nil, loader_preview: nil, conflicts: [] }
@@ -240,19 +260,37 @@ module Legion
               end
 
               routes = Legion::Extensions::Synapse::Data::Model::Synapse.where(relationship_id: relationship_id).limit(2).all
-              unless routes.size <= 1 && routes.all? do |route|
-                route[:origin] == 'explicit' && route[:source_function_id] == row[:trigger_id] && route[:target_function_id] == row[:action_id]
-              end
+              unless compatible_receipt_routes?(routes: routes, row: row)
                 return { success: false, reason: :conflicting_route, relationship_id: relationship_id }
               end
 
               created = routes.empty?
               observed = wrap(relationship: row)
+              if invalid_stored_install_receipt?(synapse: observed)
+                return { success: false, reason: :invalid_install_receipt, relationship_id: relationship_id }
+              end
+
               value = Legion::JSON.dump(receipt[:binding])
+              receipt_value = receipt[:install_receipt] && Legion::JSON.dump(receipt[:install_receipt])
               changed = created || observed[:observation_binding] != value
-              observed.update(observation_binding: value) if changed
+              changed ||= observed[:install_receipt].nil? && !receipt_value.nil?
+              updates = { observation_binding: value }
+              updates[:install_receipt] = receipt_value if observed[:install_receipt].nil? && receipt_value
+              observed.update(updates) if changed
               { success: true, enrolled: true, created: created, changed: changed, relationship_id: relationship_id, synapse_id: observed.id,
                      source_function_id: row[:trigger_id], target_function_id: row[:action_id] }
+            end
+
+            def invalid_stored_install_receipt?(synapse:, **)
+              return false unless synapse[:install_receipt]
+
+              install_receipt(synapse: synapse.values).nil?
+            end
+
+            def compatible_receipt_routes?(routes:, row:, **)
+              routes.size <= 1 && routes.all? do |route|
+                route[:origin] == 'explicit' && route[:source_function_id] == row[:trigger_id] && route[:target_function_id] == row[:action_id]
+              end
             end
 
             def observation_record(synapse:)
@@ -407,6 +445,7 @@ module Legion
               failure = { success: false, reason: :unverified_binding, relationship_id: relationship_id }
               return failure unless install_receipt_shape?(relationship_id: relationship_id, receipt: receipt)
               return failure unless Legion::Extensions::Synapse::Data::Model::Synapse.columns.include?(:observation_binding)
+              return failure unless Legion::Extensions::Synapse::Data::Model::Synapse.columns.include?(:install_receipt)
               return failure unless Array(Legion::Data::Models.loaded_models).include?('chain')
 
               records = install_receipt_records(relationship_id: relationship_id, receipt: receipt)
@@ -418,7 +457,7 @@ module Legion
               cutoff = conversion_cutoff(row: row)
               return failure if cutoff.nil?
 
-              { success: true, row: row.values.except(:created, :updated),
+              { success: true, row: row.values.except(:created, :updated), install_receipt: receipt,
                 binding: { chain_id: chain.id, definition_digest: receipt[:definition_digest], revision: receipt[:revision], after_task_id: cutoff } }
             rescue Legion::JSON::ParseError, Sequel::DatabaseError => e
               handle_exception(e, level: :warn, operation: :validate_install_receipt, relationship_id: relationship_id)
@@ -523,6 +562,7 @@ module Legion
             def install_receipt_shape?(relationship_id:, receipt:)
               return false unless receipt.is_a?(Hash) && receipt[:success] == true && receipt[:relationship_ids].is_a?(Array)
               return false unless receipt[:relationship_ids].include?(relationship_id) && receipt[:chain_id].is_a?(Integer) && receipt[:chain_id].positive?
+              return false unless receipt[:adopted_before].is_a?(Array) && receipt[:adopted_before].one?
 
               %i[definition_digest revision].all? { |field| binding_digest?(value: receipt[field]) }
             end
