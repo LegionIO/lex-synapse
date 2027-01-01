@@ -393,6 +393,17 @@ observation binding. JSON status and history preserve that exact receipt for a
 future supported rollback; older routes without an owner-captured receipt report
 it as unavailable rather than reconstructing graph history.
 
+After a native generic withdrawal has restored the exact legacy relationship and
+the selected chain is inactive and empty, use the owner restore command to clear
+only the stale observer binding. It requires the exact Loader receipt file and
+the restored native revision; its dry run performs the same validation without
+writing. It never creates, activates or changes a relationship or chain.
+
+```sh
+legionio workflow gaia-review restore --dry-run --expected-revision=RESTORED_REVISION --install-receipt-file=receipt.json
+legionio workflow gaia-review restore --expected-revision=RESTORED_REVISION --install-receipt-file=receipt.json
+```
+
 ```ruby
 report = client.workflow_reviews(since: Time.now - 3600, limit: 5)
 report[:checks]     # recurring failures with the route and failing task IDs

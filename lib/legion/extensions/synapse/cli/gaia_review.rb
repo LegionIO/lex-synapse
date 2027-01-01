@@ -56,15 +56,28 @@ module Legion
             execute_review(mode: :disable)
           end
 
+          desc 'restore', 'Clear a verified stale observer binding after native legacy restoration'
+          option :json, type: :boolean, default: false, desc: 'Output as JSON'
+          option :no_color, type: :boolean, default: false, desc: 'Disable color output'
+          option :config_dir, type: :string, desc: 'Config directory path'
+          option :dry_run, type: :boolean, default: false, desc: 'Validate without clearing the binding'
+          option :expected_revision, type: :string, desc: 'Current restored native graph revision'
+          option :install_receipt_file, type: :string, desc: 'Exact Loader install receipt JSON file'
+          def restore(**)
+            execute_review(mode: :restore)
+          end
+
           desc 'gaia-review', 'Inspect or enable the ready-goal review through Tasker and Synapse'
           option :status, type: :boolean, desc: 'Inspect the existing workflow without changing it (default)'
           option :history, type: :boolean, desc: 'Show verified reviews and delivery grades'
           option :enable, type: :boolean, desc: 'Enable the review through the native workflow Loader'
           option :disable, type: :boolean, desc: 'Disable the review while retaining identities and history'
+          option :restore, type: :boolean, desc: 'Clear a verified stale observer binding after native legacy restoration'
           option :dry_run, type: :boolean, desc: 'Preview without writing (defaults to enable)'
           option :expected_revision, type: :string, desc: 'Current native stored graph revision'
           option :chain_id, type: :numeric, desc: 'Existing target chain for the review relationship'
           option :relationship_ids, type: :array, default: [], desc: 'Existing review relationship IDs to retain'
+          option :install_receipt_file, type: :string, desc: 'Exact Loader install receipt JSON file for --restore'
           def gaia_review(**)
             execute_review(mode: selected_mode)
           end
@@ -72,7 +85,7 @@ module Legion
 
           no_commands do
             def execute_review(mode:)
-              raise Legion::CLI::Error, 'Use --dry-run only with enable or disable' if options[:dry_run] && %i[status history].include?(mode)
+              raise Legion::CLI::Error, 'Use --dry-run only with enable, disable or restore' if options[:dry_run] && %i[status history].include?(mode)
 
               require 'legion/cli/connection'
               require 'legion/cli/output'
@@ -84,8 +97,10 @@ module Legion
               result = Legion::CLI::Connection.with_shared_data(read_only: %i[status history].include?(mode) || options[:dry_run] == true) do
                 required = %w[extension runner function relationship task chain]
                 Legion::Data.load_models unless (required - Array(Legion::Data::Models.loaded_models)).empty?
-                plan.call(expected_revision: options[:expected_revision], chain_id: positive_id(value: options[:chain_id], name: 'chain_id'),
-                          relationship_ids: Array(options[:relationship_ids]).map { |id| positive_id(value: id, name: 'relationship_ids') })
+                inputs = { expected_revision: options[:expected_revision], chain_id: positive_id(value: options[:chain_id], name: 'chain_id'),
+                           relationship_ids: Array(options[:relationship_ids]).map { |id| positive_id(value: id, name: 'relationship_ids') } }
+                inputs[:install_receipt] = install_receipt(mode: mode) if mode == :restore
+                plan.call(**inputs)
               end
               render_result(out: out, mode: mode, result: result)
               raise SystemExit, 1 unless result[:success]
@@ -101,6 +116,26 @@ module Legion
           end
 
           no_commands do
+            def install_receipt(mode:)
+              return unless mode == :restore
+
+              path = options[:install_receipt_file]
+              raise Legion::CLI::Error, 'An exact Loader install receipt file is required for restore' unless path.is_a?(String) && ::File.file?(path)
+              raise Legion::CLI::Error, 'The selected Loader install receipt exceeds 64 KiB' if ::File.size(path) > 65_536
+
+              Legion::JSON.load(::File.read(path))
+            rescue Legion::JSON::ParseError => e
+              handle_exception(e, level: :warn, operation: :read_install_receipt)
+              raise Legion::CLI::Error, 'The selected Loader install receipt must contain one JSON object'
+            rescue Errno::ENOENT, Errno::EACCES, Errno::EISDIR => e
+              handle_exception(e, level: :warn, operation: :read_install_receipt)
+              raise Legion::CLI::Error, 'The selected Loader install receipt must be a readable local file'
+            end
+
+            private :install_receipt
+          end
+
+          no_commands do
             def render_result(out:, mode:, result:)
               if out.json_mode
                 out.json(result)
@@ -113,9 +148,12 @@ module Legion
             end
 
             def selected_mode
-              modes = %i[status history enable disable].select { |name| options[name] }
-              raise Legion::CLI::Error, 'Choose only one of --status, --history, --enable or --disable' if modes.size > 1
-              raise Legion::CLI::Error, 'Use --dry-run only with --enable or --disable' if options[:dry_run] && (options[:status] || options[:history])
+              modes = %i[status history enable disable restore].select { |name| options[name] }
+              raise Legion::CLI::Error, 'Choose only one of --status, --history, --enable, --disable or --restore' if modes.size > 1
+              if options[:dry_run] && (options[:status] || options[:history])
+                raise Legion::CLI::Error,
+                      'Use --dry-run only with --enable, --disable or --restore'
+              end
 
               modes.first || (options[:dry_run] ? :enable : :status)
             end

@@ -344,6 +344,23 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
         attempt_id: child_claim[:attempt_id], execution_token: child_claim[:execution_token] }
     end
 
+    def restored_legacy_review_binding
+      route = review_route
+      edge = Legion::Data::Model::Relationship[route.relationship_id]
+      after = edge.values.slice(*wrapper::RELATIONSHIP_RECEIPT_FIELDS).merge(
+        chain_id: 7, relationship_type: 'chain', allow_new_chains: false, active: true, status: 'active',
+        options: Legion::JSON.dump({ after_task_id: 100 })
+      )
+      before = after.merge(chain_id: nil, relationship_type: 'synapse_review', allow_new_chains: true, active: false, status: 'inactive',
+                           options: Legion::JSON.dump({ after_task_id: 0 }))
+      edge.update(before.merge(active: true, status: 'active').except(:id))
+      Legion::Data::Model::Chain.where(id: 7).update(name: 'gaia.workflow.review', active: false)
+      receipt = { success: true, relationship_ids: [edge.id], chain_id: 7, active: true, definition_digest: 'a' * 64, revision: 'b' * 64,
+                  adopted_before: [{ before: before, after: after }] }
+      route.update(observation_binding: Legion::JSON.dump(binding), install_receipt: Legion::JSON.dump(receipt))
+      [route, edge, receipt]
+    end
+
     it 'correlates four deliveries to one child signal and one credit' do
       job = bound_delivery(parent_id: 101, child_id: 102)
       evidence = integration.observation(task_id: job[:task].id, attempt_id: job[:attempt_id], execution_token: job[:execution_token])
@@ -388,6 +405,53 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
       expect(result).to include(success: true, enrolled: true, changed: true, synapse_id: route.id)
       expect(route.refresh.install_receipt).to eq(Legion::JSON.dump(receipt))
       expect(wrapper.install_receipt(synapse: route.values)).to eq(receipt)
+    end
+
+    it 'clears only a receipt-verified stale binding after native legacy restoration' do
+      route, edge, receipt = restored_legacy_review_binding
+      loader = double('workflow_loader')
+      allow(wrapper).to receive(:native_workflow_loader).and_return(loader)
+      allow(loader).to receive(:status).with('gaia.workflow.review', chain_id: 7)
+                                       .and_return(success: true, chain_id: 7, active: false, relationships: [], revision: 'c' * 64)
+
+      preview = wrapper.restore_legacy_binding(relationship_id: edge.id, receipt: receipt, expected_revision: 'c' * 64, dry_run: true)
+      expect(preview).to include(success: true, changed: false, binding_cleared: true, dry_run: true)
+      expect(route.refresh.observation_binding).to eq(Legion::JSON.dump(binding))
+
+      result = wrapper.restore_legacy_binding(relationship_id: edge.id, receipt: receipt, expected_revision: 'c' * 64)
+      expect(result).to include(success: true, changed: true, binding_cleared: true, dry_run: false)
+      expect(route.refresh.observation_binding).to be_nil
+      expect(route.install_receipt).to eq(Legion::JSON.dump(receipt))
+
+      repeated = wrapper.restore_legacy_binding(relationship_id: edge.id, receipt: receipt, expected_revision: 'c' * 64)
+      expect(repeated).to include(success: true, changed: false, binding_cleared: false, dry_run: false)
+    end
+
+    it 'refuses a stale binding restore when the native inactive chain revision differs' do
+      route, edge, receipt = restored_legacy_review_binding
+      loader = double('workflow_loader')
+      allow(wrapper).to receive(:native_workflow_loader).and_return(loader)
+      allow(loader).to receive(:status).with('gaia.workflow.review', chain_id: 7)
+                                       .and_return(success: true, chain_id: 7, active: false, relationships: [], revision: 'd' * 64)
+
+      result = wrapper.restore_legacy_binding(relationship_id: edge.id, receipt: receipt, expected_revision: 'c' * 64)
+
+      expect(result).to include(success: false, reason: :unverified_legacy_restore, relationship_id: edge.id)
+      expect(route.refresh.observation_binding).to eq(Legion::JSON.dump(binding))
+    end
+
+    it 'refuses a supplied receipt that differs from a persisted owner receipt' do
+      route, edge, receipt = restored_legacy_review_binding
+      route.update(install_receipt: Legion::JSON.dump(receipt.merge(revision: 'e' * 64)))
+      loader = double('workflow_loader')
+      allow(wrapper).to receive(:native_workflow_loader).and_return(loader)
+      allow(loader).to receive(:status).with('gaia.workflow.review', chain_id: 7)
+                                       .and_return(success: true, chain_id: 7, active: false, relationships: [], revision: 'c' * 64)
+
+      result = wrapper.restore_legacy_binding(relationship_id: edge.id, receipt: receipt, expected_revision: 'c' * 64)
+
+      expect(result).to include(success: false, reason: :unverified_legacy_restore, relationship_id: edge.id)
+      expect(route.refresh.observation_binding).to eq(Legion::JSON.dump(binding))
     end
 
     it 'refuses old, uncommitted, cancelled, wrong-attempt, wrong-chain and wrong-tenant children' do
@@ -503,6 +567,23 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
       Legion::Settings.with_overlay(extensions: { synapse: { workflow_review: { enabled: false } } }) do
         expect { policy.new(mode: :history).call }.to raise_error(policy::Conflict, /history is unavailable/)
       end
+    end
+
+    it 'delegates a receipt-verified legacy binding restore without graph writes' do
+      route = registered_review
+      edge = Legion::Data::Model::Relationship[route.relationship_id]
+      receipt = { success: true, chain_id: 7, relationship_ids: [edge.id] }
+      expected_revision = 'c' * 64
+      restore = { success: true, changed: false, binding_cleared: true, relationship_id: edge.id, synapse_id: route.id,
+                  chain_id: 7, revision: expected_revision, dry_run: true }
+      before = [edge.values.dup, route.values.dup]
+      allow(Legion::Extensions::Synapse::Helpers::RelationshipWrapper).to receive(:restore_legacy_binding)
+        .with(relationship_id: edge.id, receipt: receipt, expected_revision: expected_revision, dry_run: true).and_return(restore)
+
+      result = policy.new(mode: :restore, dry_run: true).call(expected_revision: expected_revision, install_receipt: receipt)
+
+      expect(result).to include(**restore, name: 'gaia.workflow.review', status: :proposed, action: :restore)
+      expect([edge.refresh.values, route.refresh.values]).to eq(before)
     end
   end
 

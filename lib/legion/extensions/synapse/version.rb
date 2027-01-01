@@ -3,7 +3,7 @@
 module Legion
   module Extensions
     module Synapse
-      VERSION = '0.4.65'
+      VERSION = '0.4.66'
     end
   end
 end

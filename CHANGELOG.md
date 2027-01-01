@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.66] - 2027-01-01
+### Fixed
+- Clear only a receipt-verified stale observer binding after the native Loader has already restored the exact legacy review row and inactive empty chain. The owner restore command requires the exact install receipt and restored revision, is dry-run capable and idempotent, and never changes the graph or relationship row.
+
 ## [0.4.65] - 2027-01-01
 ### Added
 - Persist and return the complete actual Loader install receipt, including `adopted_before`, from the Synapse owner enable/history result for future reversible workflow conversions. Historical routes without an owner-captured receipt remain unavailable rather than reconstructed.
