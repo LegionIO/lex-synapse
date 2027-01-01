@@ -25,14 +25,14 @@ module Legion
           REVIEW_ROUTES = { 'synapse' => 'synapse.gaia_report', 'lex.synapse' => 'lex.synapse.runners.gaia_report' }.freeze
 
           def initialize(mode:, dry_run: false, **)
-            raise ArgumentError, 'Invalid workflow operation' unless %i[status history enable disable].include?(mode)
+            raise ArgumentError, 'Invalid workflow operation' unless %i[status history enable disable restore].include?(mode)
 
             @mode = mode
             @dry_run = dry_run
-            @write = !dry_run && %i[enable disable].include?(mode)
+            @write = !dry_run && %i[enable disable restore].include?(mode)
           end
 
-          def call(expected_revision: nil, chain_id: nil, relationship_ids: [], **)
+          def call(expected_revision: nil, chain_id: nil, relationship_ids: [], install_receipt: nil, **)
             validate_selection!(chain_id: chain_id, relationship_ids: relationship_ids)
 
             client = synapse_client
@@ -45,6 +45,11 @@ module Legion
             source = function_id(extension: 'agentic_executive', namespace: SOURCE, name: 'advance', remote: false, tenant: tenant)
             target = function_id(extension: 'synapse', namespace: TARGET, name: 'review_workflow', remote: true, tenant: tenant)
             row = existing_relationship(source: source, target: target)
+            if @mode == :restore
+              raise Conflict, 'Legacy binding restore does not accept chain or relationship selections' unless chain_id.nil? && relationship_ids.empty?
+
+              return restore_legacy_binding(row: row, receipt: install_receipt, expected_revision: expected_revision)
+            end
             result = reconcile(source: source, target: target, row: row, client: client)
             if @write && (result[:action] != :unchanged || chain_id)
               return apply_change(result: result, source: source, target: target, row: row, client: client,
@@ -62,6 +67,22 @@ module Legion
 
           def synapse_client
             Legion::Extensions::Synapse::Client.new
+          end
+
+          def restore_legacy_binding(row:, receipt:, expected_revision:)
+            raise Conflict, 'The existing GAIA review relationship is required for legacy binding restore' unless row
+            raise Conflict, 'An exact Loader install receipt is required for legacy binding restore' unless receipt.is_a?(Hash)
+            raise Conflict, 'The restored native Loader revision is required for legacy binding restore' unless binding_digest?(value: expected_revision)
+
+            result = Legion::Extensions::Synapse::Helpers::RelationshipWrapper.restore_legacy_binding(
+              relationship_id: row.id, receipt: receipt, expected_revision: expected_revision, dry_run: @dry_run
+            )
+            status = if result[:success]
+                       @dry_run ? :proposed : :legacy_restored
+                     else
+                       :ineligible
+                     end
+            result.merge(name: NAME, status: status, action: :restore, dry_run: @dry_run)
           end
 
           def function_id(extension:, namespace:, name:, tenant:, **options)
@@ -158,6 +179,10 @@ module Legion
           rescue Legion::JSON::ParseError => e
             handle_exception(e, level: :warn, operation: :validate_review_boundary)
             raise Conflict, 'Invalid GAIA review activation boundary', cause: nil
+          end
+
+          def binding_digest?(value:)
+            value.is_a?(String) && value.match?(/\A[0-9a-f]{64}\z/)
           end
 
           def reconcile(source:, target:, row:, client:)

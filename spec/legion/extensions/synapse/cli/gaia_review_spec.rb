@@ -2,6 +2,7 @@
 
 require 'spec_helper'
 require 'stringio'
+require 'tempfile'
 $LOAD_PATH.unshift(File.expand_path('../../../../support/host_cli', __dir__))
 require 'legion/extensions/synapse/cli/gaia_review'
 
@@ -62,5 +63,24 @@ RSpec.describe Legion::Extensions::Synapse::CLI::GaiaReview do
 
     expect(Legion::Extensions::Synapse::Workflow::GaiaReview).to have_received(:new).with(mode: :enable, dry_run: true)
     expect(policy).to have_received(:call).with(expected_revision: 'r0', chain_id: 2, relationship_ids: [41])
+  end
+
+  it 'passes an exact receipt file and restored revision to the dry-run owner restore' do
+    receipt = { success: true, active: true, chain_id: 2, relationship_ids: [41], definition_digest: 'a' * 64, revision: 'b' * 64,
+                adopted_before: [{ before: { id: 41 }, after: { id: 41, chain_id: 2 } }] }
+    policy = instance_double(Legion::Extensions::Synapse::Workflow::GaiaReview, call: { success: true, status: :proposed })
+    allow(Legion::Extensions::Synapse::Workflow::GaiaReview).to receive(:new).and_return(policy)
+    allow(Legion::Data::Models).to receive(:loaded_models).and_return(%w[extension runner function relationship task chain])
+
+    Tempfile.create(['synapse-install-receipt', '.json']) do |file|
+      file.write(Legion::JSON.dump(receipt))
+      file.flush
+      capture_output do
+        described_class.start(['restore', '--dry-run', '--expected-revision', 'c' * 64, '--install-receipt-file', file.path, '--json'])
+      end
+    end
+
+    expect(Legion::Extensions::Synapse::Workflow::GaiaReview).to have_received(:new).with(mode: :restore, dry_run: true)
+    expect(policy).to have_received(:call).with(expected_revision: 'c' * 64, chain_id: nil, relationship_ids: [], install_receipt: receipt)
   end
 end

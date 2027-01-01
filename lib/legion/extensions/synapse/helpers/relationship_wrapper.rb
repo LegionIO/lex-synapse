@@ -20,6 +20,10 @@ module Legion
           REVIEW_SOURCE = 'Legion::Extensions::Agentic::Executive::Runners::Goals'
           REVIEW_TARGET = 'Legion::Extensions::Synapse::Runners::GaiaReport'
           REVIEW_FUNCTION = 'review_workflow'
+          INSTALL_RECEIPT_FIELDS = %i[active adopted_before chain_id definition_digest relationship_ids revision success].freeze
+          RELATIONSHIP_RECEIPT_FIELDS = %i[id chain_id trigger_id action_id name conditions transformation engine delay allow_new_chains active
+                                           status relationship_type options debug].freeze
+          PRESERVED_RECEIPT_FIELDS = %i[id trigger_id action_id name conditions transformation engine delay debug].freeze
 
           class << self
             # Only an explicitly selected, registered relationship can affect dispatch.
@@ -95,6 +99,42 @@ module Legion
             rescue Legion::JSON::ParseError, Sequel::DatabaseError => e
               handle_exception(e, level: :warn, operation: :read_install_receipt)
               nil
+            end
+
+            # Clear an observer binding only after the native Loader has already
+            # restored the exact legacy relationship from its original receipt.
+            # This operation never changes a relationship or graph row.
+            def restore_legacy_binding(relationship_id:, receipt:, expected_revision:, dry_run: false, **)
+              failure = { success: false, reason: :unverified_legacy_restore, relationship_id: relationship_id }
+              return failure unless valid_legacy_restore_request?(relationship_id: relationship_id, expected_revision: expected_revision)
+              return failure unless Array(Legion::Data::Models.loaded_models).include?('chain')
+
+              receipt_parts = legacy_receipt_parts(relationship_id: relationship_id, receipt: receipt)
+              return failure unless receipt_parts
+
+              records = legacy_restore_records(relationship_id: relationship_id, chain_id: receipt_parts[:chain_id])
+              return failure unless records
+
+              row, synapse, chain = records.values_at(:row, :synapse, :chain)
+              return failure unless restored_legacy_row?(row: row, before: receipt_parts[:before])
+              return failure unless restored_chain_snapshot?(chain: chain, expected_revision: expected_revision)
+
+              binding = decoded_binding(raw: synapse[:observation_binding])
+              return failure unless binding.nil? || binding == receipt_parts[:binding]
+              return failure unless matching_persisted_receipt?(synapse: synapse, receipt: receipt)
+
+              result = { success: true, relationship_id: relationship_id, synapse_id: synapse.id, chain_id: chain.id,
+                         revision: expected_revision, binding_cleared: !binding.nil?, changed: false, dry_run: dry_run }
+              return result if dry_run || binding.nil?
+
+              original = synapse[:observation_binding]
+              changed = synapse.class.where(id: synapse.id, observation_binding: original).update(observation_binding: nil)
+              return failure.merge(reason: :concurrent_binding_change) if changed.zero?
+
+              result.merge(changed: true)
+            rescue Legion::JSON::ParseError, Sequel::DatabaseError => e
+              handle_exception(e, level: :warn, operation: :restore_legacy_binding, relationship_id: relationship_id)
+              failure
             end
 
             def conversion(relationship_id:, chain_id:, expected_revision:, include_disabled: false, **)
@@ -291,6 +331,103 @@ module Legion
               routes.size <= 1 && routes.all? do |route|
                 route[:origin] == 'explicit' && route[:source_function_id] == row[:trigger_id] && route[:target_function_id] == row[:action_id]
               end
+            end
+
+            def legacy_receipt_parts(relationship_id:, receipt:)
+              return unless valid_install_receipt_header?(relationship_id: relationship_id, receipt: receipt)
+
+              before, after = legacy_receipt_entry(receipt: receipt)
+              return unless valid_legacy_receipt_rows?(relationship_id: relationship_id, chain_id: receipt[:chain_id], before: before, after: after)
+
+              cutoff = review_cutoff(options: after[:options])
+              return if cutoff.nil?
+
+              { chain_id: receipt[:chain_id], before: before,
+                binding: { chain_id: receipt[:chain_id], definition_digest: receipt[:definition_digest], revision: receipt[:revision], after_task_id: cutoff } }
+            end
+
+            def valid_install_receipt_header?(relationship_id:, receipt:)
+              return false unless receipt.is_a?(Hash) && receipt.keys.sort == INSTALL_RECEIPT_FIELDS
+              return false unless receipt[:success] == true && receipt[:active] == true && receipt[:relationship_ids] == [relationship_id]
+              return false unless receipt[:chain_id].is_a?(Integer) && receipt[:chain_id].positive?
+
+              %i[definition_digest revision].all? { |field| binding_digest?(value: receipt[field]) }
+            end
+
+            def valid_legacy_restore_request?(relationship_id:, expected_revision:)
+              relationship_id.is_a?(Integer) && relationship_id.positive? && binding_digest?(value: expected_revision)
+            end
+
+            def legacy_receipt_entry(receipt:)
+              adopted = receipt[:adopted_before]
+              return unless adopted.is_a?(Array) && adopted.one?
+
+              entry = adopted.first
+              return unless entry.is_a?(Hash) && entry.keys.sort == %i[after before]
+
+              entry.values_at(:before, :after)
+            end
+
+            def valid_legacy_receipt_rows?(relationship_id:, chain_id:, before:, after:)
+              return false unless valid_receipt_row?(value: before) && valid_receipt_row?(value: after)
+              return false unless before[:id] == relationship_id && after[:id] == relationship_id
+              return false unless valid_legacy_receipt_before?(before: before)
+              return false unless valid_installed_receipt_after?(after: after, chain_id: chain_id)
+
+              before.values_at(*PRESERVED_RECEIPT_FIELDS) == after.values_at(*PRESERVED_RECEIPT_FIELDS)
+            end
+
+            def valid_receipt_row?(value:)
+              value.is_a?(Hash) && value.keys.sort == RELATIONSHIP_RECEIPT_FIELDS.sort
+            end
+
+            def valid_legacy_receipt_before?(before:)
+              before[:chain_id].nil? && before[:relationship_type] == REVIEW_TYPE && before[:allow_new_chains] == true &&
+                before[:active] == false && before[:status] == 'inactive'
+            end
+
+            def valid_installed_receipt_after?(after:, chain_id:)
+              after[:chain_id] == chain_id && after[:relationship_type] == 'chain' && after[:allow_new_chains] == false &&
+                after[:active] == true && after[:status] == 'active'
+            end
+
+            def legacy_restore_records(relationship_id:, chain_id:)
+              row = Legion::Data::Model::Relationship[relationship_id]
+              synapses = Legion::Extensions::Synapse::Data::Model::Synapse.where(relationship_id: relationship_id).limit(2).all
+              chain = Legion::Data::Model::Chain[chain_id]
+              return unless row && synapses.one? && chain
+              return unless [row.class.db, synapses.first.class.db].all? { |db| db.equal?(chain.class.db) }
+              return unless chain[:name] == REVIEW_NAME && Legion::Data::Model::Chain.where(name: chain[:name]).limit(2).select_map(:id) == [chain.id]
+
+              expected = { relationship_id: relationship_id, origin: 'explicit', status: 'active',
+                           source_function_id: row[:trigger_id], target_function_id: row[:action_id] }
+              return unless synapses.first.values.slice(*expected.keys) == expected
+
+              { row: row, synapse: synapses.first, chain: chain }
+            end
+
+            def restored_legacy_row?(row:, before:)
+              return false unless before[:name] == REVIEW_NAME
+
+              expected = before.merge(active: true, status: 'active')
+              row.values.slice(*RELATIONSHIP_RECEIPT_FIELDS) == expected
+            end
+
+            def restored_chain_snapshot?(chain:, expected_revision:)
+              loader = native_workflow_loader
+              return false unless loader && chain[:active] == false
+
+              current = loader.status(REVIEW_NAME, chain_id: chain.id)
+              expected = { success: true, chain_id: chain.id, active: false, revision: expected_revision, relationships: [] }
+              current.slice(*expected.keys) == expected
+            end
+
+            def matching_persisted_receipt?(synapse:, receipt:)
+              raw = synapse[:install_receipt]
+              return true if raw.nil?
+              return false unless raw.is_a?(String)
+
+              Legion::JSON.load(raw) == receipt
             end
 
             def observation_record(synapse:)
