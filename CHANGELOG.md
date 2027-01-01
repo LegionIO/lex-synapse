@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.63] - 2027-01-01
+### Added
+- Provide the legacy `legion/workflow/gaia_review` require from the Synapse owner after Host command extraction, without replacing a live Host definition.
+
 ## [0.4.62] - 2027-01-01
 ### Fixed
 - Require the published legion-data task idempotency API used to verify native observed children, so unsupported older Data releases cannot load the observer path.

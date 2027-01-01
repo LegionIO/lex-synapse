@@ -384,6 +384,10 @@ has no MCP tool. Synapse verifies the parent receipt, child IDs, active
 relationship, target and evaluation key before measuring other enrolled routes.
 It uses the exact task tenant. An omitted tenant selects only unscoped tasks.
 
+After the Host extracts its legacy command, callers using
+`require 'legion/workflow/gaia_review'` receive the same Synapse-owned workflow
+policy. The compatibility entry leaves an already loaded Host definition intact.
+
 ```ruby
 report = client.workflow_reviews(since: Time.now - 3600, limit: 5)
 report[:checks]     # recurring failures with the route and failing task IDs
