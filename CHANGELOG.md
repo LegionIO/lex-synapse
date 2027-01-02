@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.70] - 2027-01-02
+### Changed
+- Keep challenge selection and blast-radius review policy in the existing Challenge helper. Runner discovery contains only jobs, with no new private implementation methods, while standalone Client scalar and proposal queries retain their supported interfaces.
+
 ## [0.4.69] - 2027-01-02
 ### Fixed
 - Return explicit job results for blast-tier queries and challenge cycles, with pending proposal data under a named collection. Keep standalone Client tier and proposal queries compatible and hide blast-radius implementation helpers from job discovery.

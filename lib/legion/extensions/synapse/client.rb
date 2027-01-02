@@ -39,7 +39,13 @@ module Legion
         include Legion::Extensions::Synapse::Runners::Challenge
 
         # Preserve the standalone scalar helpers without exposing them as jobs.
-        public :blast_multiplier_for, :requires_llm_review?
+        def blast_multiplier_for(blast_radius_tier, **)
+          Legion::Extensions::Synapse::Helpers::Challenge.blast_multiplier_for(blast_radius_tier: blast_radius_tier)
+        end
+
+        def requires_llm_review?(blast_radius_tier, **)
+          Legion::Extensions::Synapse::Helpers::Challenge.requires_llm_review?(blast_radius_tier: blast_radius_tier)
+        end
 
         attr_reader :conditioner_client, :transformer_client
 
@@ -151,7 +157,7 @@ module Legion
         end
 
         def pending_challenges(limit: nil, **)
-          pending_review_rows(limit: limit)
+          Legion::Extensions::Synapse::Helpers::Challenge.pending_reviews(limit: limit)
         end
 
         def challenges(proposal_id:, **)

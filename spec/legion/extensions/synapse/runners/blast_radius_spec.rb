@@ -17,7 +17,7 @@ RSpec.describe Legion::Extensions::Synapse::Runners::BlastRadius do
       expect(described_class.instance_method(function).parameters.map(&:first) - %i[keyreq key keyrest]).to be_empty
       expect(described_class.definition_for(function)[:outputs]).to have_key(:success)
     end
-    expect(described_class.private_instance_methods(false)).to include(:blast_multiplier_for, :requires_llm_review?)
+    expect(Object.new.extend(described_class)).not_to respond_to(:blast_multiplier_for, :requires_llm_review?)
     expect(runner).to respond_to(:blast_multiplier_for, :requires_llm_review?)
   end
 

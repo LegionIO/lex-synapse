@@ -41,8 +41,9 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
     )
   end
 
-  it 'allows host dispatch even when the included blast radius runner already supplies the host helpers' do
+  it 'allows direct job dispatch while keeping implementation helpers outside the runner' do
     expect(described_class).to respond_to(:challenge_proposal, :pending_challenges, :apply_proposal, :resolve_challenge_outcomes, :run_challenge_cycle)
+    expect(described_class).not_to respond_to(:pending_reviews, :due_reviews, :blast_multiplier_for, :requires_llm_review?)
     expect(described_class.pending_challenges(trace_id: 7)).to eq(success: true, proposals: [], count: 0)
   end
 
