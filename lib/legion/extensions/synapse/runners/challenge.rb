@@ -23,11 +23,26 @@ module Legion
           include Legion::Logging::Helper
           include Legion::Extensions::Synapse::Runners::BlastRadius
 
+          # Standalone clients do not load the optional Host definition DSL.
+          if Legion::Extensions.const_defined?(:Definitions, false)
+            extend Legion::Extensions::Definitions
+
+            definition :pending_challenges,
+                       desc: 'List pending and due deferred proposals without executing a review.',
+                       mcp_exposed: false, idempotent: true,
+                       inputs: { limit: { type: :integer, required: false } },
+                       outputs: { success: { type: :boolean }, proposals: { type: :array }, count: { type: :integer } }
+            definition :run_challenge_cycle,
+                       desc:        'Review due proposals, apply accepted changes and resolve committed outcomes.',
+                       mcp_exposed: false,
+                       inputs:      { transformer_client: { type: :object, required: false } },
+                       outputs:     { success: { type: :boolean }, challenged: { type: :integer }, deferred: { type: :integer },
+                                  applied: { type: :integer }, resolved: { type: :integer } }
+          end
+
           def pending_challenges(limit: nil, **)
-            pending = due_reviews(now: Time.now).order(Sequel.case({ { challenge_state: nil } => 0 }, 1), Sequel.asc(:id))
-            rows = limit ? pending.limit(limit).all : pending.all
-            log.debug { "pending_challenges due=#{rows.size}" }
-            rows
+            rows = pending_review_rows(limit: limit)
+            { success: true, proposals: rows.map(&:values), count: rows.size }
           end
 
           def challenge_proposal(proposal_id:, transformer_client: nil, **)
@@ -147,11 +162,11 @@ module Legion
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             max = settings[:challenge][:max_per_cycle]
             log.debug { "run_challenge_cycle enabled=#{settings[:challenge][:enabled]} limit=#{max}" }
-            return { challenged: 0, deferred: 0, applied: 0, resolved: 0 } unless settings[:challenge][:enabled] == true && max.positive?
+            return { success: true, challenged: 0, deferred: 0, applied: 0, resolved: 0 } unless settings[:challenge][:enabled] == true && max.positive?
 
             challenged = 0
             deferred = 0
-            pending_challenges(limit: max).each do |proposal|
+            pending_review_rows(limit: max).each do |proposal|
               result = challenge_proposal(proposal_id: proposal.id, transformer_client: transformer_client)
               deferred += 1 if result[:deferred]
               challenged += 1 if result[:success] && !result[:skipped]
@@ -166,7 +181,7 @@ module Legion
 
             window = settings[:challenge][:outcome_observation_window]
             log.debug { "run_challenge_cycle challenged=#{challenged} deferred=#{deferred} applied=#{applied} outcome_window=#{window}" }
-            return { challenged: challenged, deferred: deferred, applied: applied, resolved: 0 } unless window.positive?
+            return { success: true, challenged: challenged, deferred: deferred, applied: applied, resolved: 0 } unless window.positive?
 
             technical = Legion::Extensions::Synapse::Helpers::WorkflowChallenges.new.run(limit: max - challenged - deferred)
             challenged += technical[:challenged]
@@ -178,10 +193,19 @@ module Legion
             else
               log.debug { "run_challenge_cycle idle duration_ms=#{elapsed}" }
             end
-            { challenged: challenged, deferred: deferred, applied: applied, resolved: resolved }
+            { success: true, challenged: challenged, deferred: deferred, applied: applied, resolved: resolved }
           end
 
           private
+
+          def pending_review_rows(limit:)
+            raise ArgumentError, 'limit must be a positive integer' unless limit.nil? || (limit.is_a?(Integer) && limit.positive?)
+
+            pending = due_reviews(now: Time.now).order(Sequel.case({ { challenge_state: nil } => 0 }, 1), Sequel.asc(:id))
+            rows = limit ? pending.limit(limit).all : pending.all
+            log.debug { "pending_challenges due=#{rows.size}" }
+            rows
+          end
 
           def due_reviews(now:)
             # Older interrupted claims have no deadline. Allow one full review

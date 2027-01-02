@@ -330,7 +330,9 @@ from their separate, scoped feedback.
 
 Standalone clients can receive `apollo_client:` at construction. Synapse always requests global scope; Apollo installation, startup, authorization, and durable backend availability remain operator responsibilities.
 
-`compute(**)` recomputes blast-radius tiers from the active routing graph. `blast_tier(synapse_id:)` returns a stored tier.
+`compute(**)` recomputes blast-radius tiers from the active routing graph. The `blast_tier(synapse_id:, **)` job returns `{ success: true, synapse_id:, tier: }`, or `{ success: false, synapse_id:, error: }` for an unknown synapse. Standalone `Client#blast_tier` retains its tier-or-nil query result. The multiplier and model-review predicates are implementation helpers, excluded from job discovery; existing standalone Client callers retain them.
+
+The `pending_challenges(limit: nil, **)` job returns `{ success: true, proposals: [...], count: }` with plain proposal hashes. Its optional limit must be a positive integer. Standalone `Client#pending_challenges` retains model records. `run_challenge_cycle` includes `success: true` alongside its challenged, deferred, applied and resolved counts, including disabled and empty cycles. These result shapes describe the operation; they do not establish broker delivery or a real task outcome.
 
 ## Relationship Wrapper
 
