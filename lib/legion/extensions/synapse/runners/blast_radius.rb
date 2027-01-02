@@ -86,20 +86,6 @@ module Legion
 
           private
 
-          def blast_multiplier_for(blast_radius_tier)
-            tier = blast_radius_tier.to_s.upcase
-            key = [TIER_LOW, TIER_MED, TIER_HIGH, TIER_CRITICAL].include?(tier) ? tier.downcase.to_sym : :unknown
-            log.debug { "blast_multiplier_for tier=#{tier} selected=#{key}" }
-            settings[:blast_radius][:multipliers][key]
-          end
-
-          def requires_llm_review?(blast_radius_tier)
-            tier = blast_radius_tier.to_s.upcase
-            required = [TIER_HIGH, TIER_CRITICAL].include?(tier)
-            log.debug { "requires_llm_review tier=#{tier} required=#{required}" }
-            required
-          end
-
           def build_graph(synapses)
             graph = Hash.new { |h, k| h[k] = [] }
             synapses.each do |s|

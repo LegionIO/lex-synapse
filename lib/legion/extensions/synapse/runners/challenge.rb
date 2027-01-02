@@ -7,7 +7,6 @@ require 'legion/extensions/synapse/helpers/proposals'
 require 'legion/extensions/synapse/helpers/confidence'
 require 'legion/extensions/synapse/helpers/workflow_challenges'
 require 'legion/extensions/synapse/data'
-require 'legion/extensions/synapse/runners/blast_radius'
 require 'legion/extensions/synapse/runners/mutate'
 
 module Legion
@@ -15,13 +14,11 @@ module Legion
     module Synapse
       module Runners
         module Challenge
-          # BlastRadius can inherit the host Lex mixin before Challenge is registered.
-          # Make this runner callable even when the builder skips a second include.
+          # Standalone clients and the host builder share these operations.
           extend self
 
           include Legion::Settings::Helper
           include Legion::Logging::Helper
-          include Legion::Extensions::Synapse::Runners::BlastRadius
 
           # Standalone clients do not load the optional Host definition DSL.
           if Legion::Extensions.const_defined?(:Definitions, false)
@@ -41,7 +38,7 @@ module Legion
           end
 
           def pending_challenges(limit: nil, **)
-            rows = pending_review_rows(limit: limit)
+            rows = Legion::Extensions::Synapse::Helpers::Challenge.pending_reviews(limit: limit)
             { success: true, proposals: rows.map(&:values), count: rows.size }
           end
 
@@ -166,7 +163,7 @@ module Legion
 
             challenged = 0
             deferred = 0
-            pending_review_rows(limit: max).each do |proposal|
+            Legion::Extensions::Synapse::Helpers::Challenge.pending_reviews(limit: max).each do |proposal|
               result = challenge_proposal(proposal_id: proposal.id, transformer_client: transformer_client)
               deferred += 1 if result[:deferred]
               challenged += 1 if result[:success] && !result[:skipped]
@@ -198,35 +195,11 @@ module Legion
 
           private
 
-          def pending_review_rows(limit:)
-            raise ArgumentError, 'limit must be a positive integer' unless limit.nil? || (limit.is_a?(Integer) && limit.positive?)
-
-            pending = due_reviews(now: Time.now).order(Sequel.case({ { challenge_state: nil } => 0 }, 1), Sequel.asc(:id))
-            rows = limit ? pending.limit(limit).all : pending.all
-            log.debug { "pending_challenges due=#{rows.size}" }
-            rows
-          end
-
-          def due_reviews(now:)
-            # Older interrupted claims have no deadline. Allow one full review
-            # interval before recovering them.
-            timeout = settings[:challenge][:review_timeout_seconds]
-            unless timeout.is_a?(Numeric) && timeout.real? && timeout.finite? && timeout.positive?
-              raise ArgumentError,
-                    'review_timeout_seconds must be positive'
-            end
-
-            due = Sequel.|({ next_review_at: nil }, Sequel[:next_review_at] <= now)
-            available = Sequel.|({ challenge_state: nil }, { challenge_state: 'deferred' })
-            interrupted = Sequel.&({ challenge_state: 'challenging' },
-                                   Sequel.|(Sequel.~(next_review_at: nil), Sequel[:created_at] < now - timeout))
-            Legion::Extensions::Synapse::Data::Model::SynapseProposal.where(status: 'pending').where(due).where(Sequel.|(available, interrupted))
-          end
-
           def claim_review(proposal:, impact:, scale:)
             attempt = proposal.review_attempts + 1
             now = Time.now
-            pending = due_reviews(now: now).where(id: proposal.id, challenge_state: proposal.challenge_state, review_attempts: proposal.review_attempts)
+            pending = Legion::Extensions::Synapse::Helpers::Challenge.due_reviews(now: now).where(id: proposal.id, challenge_state: proposal.challenge_state,
+                                                                                                  review_attempts: proposal.review_attempts)
             deadline = now + settings[:challenge][:review_timeout_seconds]
             changed = pending.update(challenge_state: 'challenging', review_attempts: attempt, next_review_at: deadline,
                                      impact_score: impact, estimated_confidence_impact: scale)
@@ -328,7 +301,7 @@ module Legion
 
           def review_required?(impact:, synapse:)
             Legion::Extensions::Synapse::Helpers::Challenge.above_impact_threshold?(impact_score: impact) ||
-              requires_llm_review?(synapse.blast_radius.to_s)
+              Legion::Extensions::Synapse::Helpers::Challenge.requires_llm_review?(blast_radius_tier: synapse.blast_radius.to_s)
           end
 
           def defer_review(proposal:, reason:)
@@ -449,7 +422,7 @@ module Legion
             weights = challenge[:impact_weights]
             type = proposal.proposal_type
             key = Legion::Extensions::Synapse::Helpers::Proposals::VALID_PROPOSAL_TYPES.include?(type) ? type.to_sym : :unknown
-            multiplier = blast_multiplier_for(synapse.blast_radius)
+            multiplier = Legion::Extensions::Synapse::Helpers::Challenge.blast_multiplier_for(blast_radius_tier: synapse.blast_radius)
             limits = [multiplier, challenge[:minimum_baseline_throughput], challenge[:maximum_throughput_factor], challenge[:confidence_impact_scale]]
             unless (0.0..1.0).cover?(weights[key]) && limits.all? { |value| value.is_a?(Numeric) && value.real? && value.finite? && !value.negative? }
               raise ArgumentError, 'invalid extensions.synapse challenge weight, multiplier or throughput setting'
