@@ -32,8 +32,8 @@ module Legion
             @write = !dry_run && %i[enable disable restore].include?(mode)
           end
 
-          def call(expected_revision: nil, chain_id: nil, relationship_ids: [], install_receipt: nil, **)
-            validate_selection!(chain_id: chain_id, relationship_ids: relationship_ids)
+          def call(expected_revision: nil, chain_id: nil, relationship_ids: [], install_receipt: nil, scope_kind: nil, **)
+            validate_selection!(chain_id: chain_id, relationship_ids: relationship_ids, scope_kind: scope_kind)
 
             client = synapse_client
             tenant = configured_tenant
@@ -52,15 +52,15 @@ module Legion
             end
             result = reconcile(source: source, target: target, row: row, client: client)
             if @write && (result[:action] != :unchanged || chain_id)
-              return apply_change(result: result, source: source, target: target, row: row, client: client,
-                                  chain_id: chain_id, expected_revision: expected_revision, relationship_ids: relationship_ids)
+              return apply_change(result: result, row: row, client: client,
+                                  chain_id: chain_id, expected_revision: expected_revision, relationship_ids: relationship_ids, scope_kind: scope_kind)
             end
             if %i[status history].include?(@mode) && result[:status] == :enabled
               result[:eligible_workflow_count] = eligible_workflow_count(tenant: tenant, review_action: target)
             end
             result = history(result: result, client: client, tenant: tenant) if @mode == :history
             conversion_result(result: result, row: row, source: source, target: target, chain_id: chain_id,
-                              relationship_ids: relationship_ids, expected_revision: expected_revision)
+                              relationship_ids: relationship_ids, expected_revision: expected_revision, scope_kind: scope_kind)
           end
 
           private
@@ -203,12 +203,18 @@ module Legion
               trigger_id: source, action_id: target, relationship_id: row&.id, synapse_id: route_status&.dig(:synapse_id),
               after_task_id: binding ? binding[:after_task_id] : activation_boundary(row: row), chain_id: row&.[](:chain_id),
               definition_digest: binding&.[](:definition_digest), prior_revision: binding&.[](:revision),
+              scope_kind: Legion::Extensions::Synapse::Helpers::RelationshipWrapper.owner_scope_kind(options: row&.[](:options)),
               install_receipt: install_receipt, install_receipt_available: !install_receipt.nil?, conflicts: []
             }
+          rescue Legion::JSON::ParseError => e
+            handle_exception(e, level: :warn, operation: :read_review_scope)
+            raise Conflict, 'The review relationship options are invalid', cause: nil
           end
 
-          def apply_change(result:, source:, target:, row:, client:, chain_id:, expected_revision:, relationship_ids:)
+          def apply_change(result:, row:, client:, chain_id:, expected_revision:, relationship_ids:, scope_kind: nil)
             return result if @mode == :disable && (!row || !row[:active])
+
+            source, target = result.values_at(:trigger_id, :action_id)
             unless relationship_ids.empty? || (row && relationship_ids.uniq == [row.id])
               raise Conflict, 'Selected relationship IDs do not match the existing review edge'
             end
@@ -223,29 +229,38 @@ module Legion
             if @mode == :disable
               apply_disable(result: result, row: row, client: client, source: source, target: target, loader: loader, expected_revision: expected_revision)
             else
-              apply_enable(result: result, row: row, client: client, source: source, target: target, loader: loader,
-                           chain_id: chain_id, expected_revision: expected_revision)
+              apply_enable(result: result, row: row, client: client, loader: loader,
+                           chain_id: chain_id, expected_revision: expected_revision, scope_kind: scope_kind)
             end
           end
 
-          def validate_selection!(chain_id:, relationship_ids:)
+          def validate_selection!(chain_id:, relationship_ids:, scope_kind: nil)
             unless relationship_ids.is_a?(Array) && relationship_ids.all? { |id| id.is_a?(Integer) && id.positive? }
               raise ArgumentError, 'relationship_ids must contain positive integers'
             end
             raise ArgumentError, 'chain_id must be a positive integer' unless chain_id.nil? || (chain_id.is_a?(Integer) && chain_id.positive?)
+            unless Legion::Extensions::Synapse::Helpers::RelationshipWrapper.valid_scope_kind?(value: scope_kind)
+              raise Conflict, 'scope_kind must be a nonempty string of at most 512 bytes'
+            end
+            return unless scope_kind && (@mode != :enable || chain_id.nil?)
+
+            raise Conflict, 'scope_kind requires an explicit enable or preview with its selected chain'
           end
 
-          def conversion_result(result:, row:, source:, target:, chain_id:, relationship_ids:, expected_revision:)
+          def conversion_result(result:, row:, source:, target:, chain_id:, relationship_ids:, expected_revision:, scope_kind: nil)
             return result unless chain_id || !relationship_ids.empty?
             raise Conflict, 'Choose the existing target chain for a conversion preview' unless chain_id
             raise Conflict, 'Selected relationship IDs do not identify an existing review edge' if !row && !relationship_ids.empty?
-            return creation_preview(result: result, source: source, target: target, chain_id: chain_id, expected_revision: expected_revision) unless row
+            unless row
+              return creation_preview(result: result, source: source, target: target, chain_id: chain_id, expected_revision: expected_revision,
+                                      scope_kind: scope_kind)
+            end
             unless relationship_ids.empty? || relationship_ids.uniq == [row.id]
               raise Conflict, 'The selected relationship IDs do not identify the existing GAIA review edge'
             end
 
             preview = Legion::Extensions::Synapse::Helpers::RelationshipWrapper.conversion(
-              relationship_id: row.id, chain_id: chain_id, expected_revision: expected_revision, include_disabled: @mode == :enable
+              relationship_id: row.id, chain_id: chain_id, expected_revision: expected_revision, include_disabled: @mode == :enable, scope_kind: scope_kind
             )
             fields = preview.slice(:chain_id, :definition_digest, :prior_revision, :conflicts)
             fields[:conversion] = preview
@@ -255,7 +270,7 @@ module Legion
                          action: :convert, changed: false, dry_run: @dry_run)
           end
 
-          def creation_preview(result:, source:, target:, chain_id:, expected_revision:)
+          def creation_preview(result:, source:, target:, chain_id:, expected_revision:, scope_kind: nil)
             loader = workflow_loader
             chain = Legion::Data::Model::Chain[chain_id]
             raise Conflict, 'The selected native chain is unavailable' unless chain
@@ -264,7 +279,7 @@ module Legion
             return result.merge(success: false, error: current[:error], conflicts: [current[:error]]) unless current[:success]
 
             cutoff = Legion::Data::Model::Task.where(function_id: source).max(:id) || 0
-            definition = workflow_definition(row: nil, chain: chain, source: source, target: target, cutoff: cutoff)
+            definition = workflow_definition(row: nil, chain: chain, source: source, target: target, cutoff: cutoff, scope_kind: scope_kind)
             preview = loader.preview(manifest: Legion::Workflow::Manifest.new(definition: definition),
                                      expected_revision: expected_revision || current[:revision], activate: true)
             details = { definition: definition, loader_preview: preview, chain_id: chain.id, definition_digest: preview[:definition_digest],
@@ -294,7 +309,7 @@ module Legion
                                                                                           receipt: receipt)
           end
 
-          def apply_enable(result:, row:, client:, source:, target:, loader:, chain_id:, expected_revision:)
+          def apply_enable(result:, row:, client:, loader:, chain_id:, expected_revision:, scope_kind: nil)
             target_chain = chain_id || row&.[](:chain_id)
             raise Conflict, 'Select the existing native target chain for review' unless target_chain.is_a?(Integer) && target_chain.positive?
 
@@ -304,11 +319,12 @@ module Legion
             current = loader.status(chain[:name], chain_id: chain.id)
             return result.merge(success: false, error: current[:error], conflicts: [current[:error]]) unless current[:success]
 
+            source, target = result.values_at(:trigger_id, :action_id)
             revision = expected_revision || current[:revision]
             previous = row && activation_boundary(row: row)
             cutoff = previous || 0
             cutoff = [cutoff, Legion::Data::Model::Task.where(function_id: source).max(:id) || 0].max if %i[create enable enroll].include?(result[:action])
-            definition = workflow_definition(row: row, chain: chain, source: source, target: target, cutoff: cutoff)
+            definition = workflow_definition(row: row, chain: chain, source: source, target: target, cutoff: cutoff, scope_kind: scope_kind)
             manifest = Legion::Workflow::Manifest.new(definition: definition)
             preview = loader.preview(manifest: manifest, expected_revision: revision, activate: true)
             unless preview[:success]
@@ -356,7 +372,7 @@ module Legion
             Legion::Workflow::Loader.new
           end
 
-          def workflow_definition(row:, chain:, source:, target:, cutoff:)
+          def workflow_definition(row:, chain:, source:, target:, cutoff:, scope_kind: nil)
             options = row && row[:options] ? Legion::JSON.load(row[:options]) : {}
             raise Conflict, 'The review relationship options are not an object' unless options.is_a?(Hash)
 
@@ -372,6 +388,13 @@ module Legion
                            chain_id: chain.id, active: true, relationships: relationships }
             tenant = configured_tenant
             definition[:tenant_id] = tenant unless tenant.nil?
+            if scope_kind
+              if options.key?(:scope_kind) && options[:scope_kind] != scope_kind
+                raise Conflict, 'The selected scope_kind conflicts with the retained owner scope'
+              end
+
+              definition[:scope_kind] = scope_kind
+            end
             definition
           end
 
@@ -456,7 +479,7 @@ module Legion
             # The activation boundary is catalog-wide. A history read may expose
             # only review tasks verified for this host's configured tenant.
             summary = result.slice(:success, :name, :status, :relationship_id, :synapse_id, :changed, :eligible_workflow_count,
-                                   :chain_id, :definition_digest, :prior_revision, :install_receipt, :install_receipt_available, :conflicts)
+                                   :chain_id, :definition_digest, :prior_revision, :scope_kind, :install_receipt, :install_receipt_available, :conflicts)
             unless result[:status] == :enabled
               evidence = result[:status] == :disabled ? :disabled : :not_enrolled
               return summary.merge(evidence: evidence, review_count: 0, challenge_count: 0, reviews: [], challenges: [])

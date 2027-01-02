@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.71] - 2027-01-02
+### Fixed
+- Include a newly claimed review observation in the current read window on its first delivery, without changing its timestamp or adding another signal.
+- Validate Executive's complete ready/verify receipt while preserving exact committed parent-to-child arguments and the supported historical ready shape. Unknown or contradictory receipt fields remain unverified.
+### Added
+- Accept an explicit workflow-owner scope kind for future GAIA review installs and previews, preserving retained options and exposing the existing installed scope through owner status/history. Historical absence remains unknown.
+
 ## [0.4.70] - 2027-01-02
 ### Changed
 - Keep challenge selection and blast-radius review policy in the existing Challenge helper. Runner discovery contains only jobs, with no new private implementation methods, while standalone Client scalar and proposal queries retain their supported interfaces.

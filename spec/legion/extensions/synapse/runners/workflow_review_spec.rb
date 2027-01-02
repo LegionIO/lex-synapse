@@ -321,11 +321,10 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
       allow(wrapper).to receive(:observation_binding).and_return(binding)
     end
 
-    def bound_delivery(parent_id:, child_id:, parent_status: 'task.completed', child_status: 'task.completed', **)
+    def bound_delivery(parent_id:, child_id:, parent_status: 'task.completed', child_status: 'task.completed', result: { value: 'retained' }, **)
       route = workflow
       target = Legion::Data::Model::Function[route.target_function_id]
       runner = Legion::Data::Model::Runner[target.runner_id]
-      result = { value: 'retained' }
       entry = { chain_id: 7, chain_name: 'selected.workflow', root_function_id: route.source_function_id,
                 scope_kind: nil, scope_ref: nil, tenant_id: tenant, graph_revision: 'tasker-snapshot' }
       parent_claim = { attempt_id: "parent-#{parent_id}", execution_token: "parent-token-#{parent_id}" }
@@ -359,6 +358,54 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
                   adopted_before: [{ before: before, after: after }] }
       route.update(observation_binding: Legion::JSON.dump(binding), install_receipt: Legion::JSON.dump(receipt))
       [route, edge, receipt]
+    end
+
+    context 'when the bound child reviews the complete Executive ready receipt' do
+      let(:workflow) { review_route }
+      # Executive WorkCycle#goal_receipt after the real Initiative verify stage.
+      let(:executive_ready) { { success: true, status: 'ready', initiative: { status: 'ready', stage: 'verify' } } }
+
+      before do
+        allow(wrapper).to receive(:status).with(relationship_id: workflow.relationship_id)
+                                          .and_return(success: true, synapse_id: workflow.id, after_task_id: 100)
+      end
+
+      it 'preserves the full receipt and admits one observation across repeated deliveries without premature credit' do
+        job = bound_delivery(parent_id: 101, child_id: 102, child_status: 'task.running', result: executive_ready)
+        original = [job[:parent].results, job[:task].function_args, job[:task].payload]
+        2.times { expect(assess(job: job)).to eq(success: true, measured: false, checks: [], recoveries: []) }
+        expect(signals.where(task_id: 102).count).to eq(1)
+        expect(signals.first(task_id: 102).downstream_outcome).to be_nil
+        expect(workflow.refresh.confidence).to eq(0.7)
+        expect([job[:parent].refresh.results, job[:task].refresh.function_args, job[:task].payload]).to eq(original)
+
+        job[:parent].update(results: Legion::JSON.dump(executive_ready.merge(initiative: { status: 'drafted', stage: 'work' })))
+        expect(assess(job: job)).to include(success: false, reason: :unverified_review)
+        expect(signals.where(task_id: 102).count).to eq(1)
+        expect(workflow.refresh.confidence).to eq(0.7)
+      end
+
+      it 'holds mismatched child arguments and unknown or contradictory ready receipts' do
+        job = bound_delivery(parent_id: 101, child_id: 102, child_status: 'task.running', result: executive_ready)
+        legacy = { success: true, status: 'ready' }
+        job[:task].update(function_args: Legion::JSON.dump(legacy))
+        payload = Legion::JSON.load(job[:task].payload)
+        job[:task].update(payload: Legion::JSON.dump(payload.merge(options: payload[:options].merge(args: legacy))))
+        expect(assess(job: job)).to include(success: false, reason: :unverified_review)
+        [executive_ready.merge(initiative: { status: 'ready', stage: 'work' }),
+         executive_ready.merge(success: false), executive_ready.merge(raw: 'unrecognized'),
+         executive_ready.merge(status: 'planned'), executive_ready.merge(initiative: 'ready'),
+         executive_ready.merge(initiative: { status: 'blocked', stage: 'verify' }),
+         executive_ready.merge(initiative: { status: 'ready', stage: 'verify', reason: 'missing_review' })].each do |receipt|
+          job[:parent].update(results: Legion::JSON.dump(receipt))
+          job[:task].update(function_args: Legion::JSON.dump(receipt))
+          payload = Legion::JSON.load(job[:task].payload)
+          job[:task].update(payload: Legion::JSON.dump(payload.merge(options: payload[:options].merge(args: receipt))))
+          expect(assess(job: job)).to include(success: false, reason: :unverified_review)
+        end
+        expect(signals.count).to eq(0)
+        expect(workflow.refresh.confidence).to eq(0.7)
+      end
     end
 
     it 'correlates four deliveries to one child signal and one credit' do
@@ -568,6 +615,38 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
                                                         relationship_id: edge.id, synapse_id: route.id)
       expect(policy.new(mode: :history).call).to include(success: true, reviews: [], challenges: [])
       expect([edge.refresh.values, route.refresh.values, signals.count]).to eq(before)
+    end
+
+    it 'projects only retained owner scope and previews an explicit future scope without changing the original options' do
+      route = registered_review
+      edge = Legion::Data::Model::Relationship[route.relationship_id]
+      table(model: 'Chain', name: :chains) do
+        primary_key :id
+        String :name
+        TrueClass :active, default: true
+      end
+      Legion::Data::Model::Chain.insert(id: 7, name: 'gaia.workflow.review')
+      allow(Legion::Data::Models).to receive(:loaded_models).and_return(%w[extension runner function relationship task chain])
+      expect(policy.new(mode: :status).call).to include(scope_kind: nil)
+      result = policy.new(mode: :enable, dry_run: true).call(chain_id: 7, relationship_ids: [edge.id], scope_kind: 'partnership')
+      expect(result[:conversion][:definition]).to include(scope_kind: 'partnership')
+      expect(policy.new(mode: :status).call).to include(scope_kind: nil)
+
+      retained = { chain_id: 7, chain_name: 'gaia.workflow.review', root_function_id: edge.trigger_id,
+                   scope_kind: 'partnership', scope_ref: 'original-owner-scope', tenant_id: nil, graph_revision: 'original-operational-revision',
+                   after_task_id: 0 }
+      edge.update(chain_id: 7, relationship_type: 'chain', allow_new_chains: false, options: Legion::JSON.dump(retained))
+      route.update(observation_binding: Legion::JSON.dump({ chain_id: 7, definition_digest: 'a' * 64, revision: 'b' * 64, after_task_id: 0 }))
+      allow(Legion::Extensions::Synapse::Helpers::RelationshipWrapper).to receive(:observation_binding)
+        .and_return(chain_id: 7, definition_digest: 'a' * 64, revision: 'b' * 64, after_task_id: 0)
+      before = edge.values.dup
+      expect(policy.new(mode: :status).call).to include(scope_kind: 'partnership')
+      expect(policy.new(mode: :history).call).to include(scope_kind: 'partnership')
+      result = policy.new(mode: :enable, dry_run: true).call(chain_id: 7, relationship_ids: [edge.id], scope_kind: 'partnership')
+      expect(result[:conversion][:definition][:relationships].first[:options]).to eq(retained)
+      conflict = policy.new(mode: :enable, dry_run: true).call(chain_id: 7, relationship_ids: [edge.id], scope_kind: 'different')
+      expect(conflict).to include(success: false, conflicts: [:definition])
+      expect(edge.refresh.values).to eq(before)
     end
 
     it 'reports the missing native Loader and retains the same row and history' do

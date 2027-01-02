@@ -73,6 +73,7 @@ module Legion
 
             return skipped unless observe_review!(task_id: task_id, status: status, context: context)
 
+            @now = Time.now
             row = review_deliveries.where(Sequel[:tasks][:id] => task_id, Sequel[:tasks][:status] => %w[task.queued task.running],
                                           Sequel[:synapse_signals][:downstream_outcome] => nil).first
             return skipped unless row && valid_key?(row: row) && ready_receipt?(value: row[:source_receipt])
@@ -295,9 +296,10 @@ module Legion
             return false unless evidence && evidence[:synapse_id] == synapse[:id] && evidence[:evaluation_key] == evaluation_key
 
             child = Legion::Data::Model::Task[evidence[:task_id]]
-            return false unless child[:function_args].is_a?(String) && json_load(child[:function_args]) == { success: true, status: 'ready' }
+            parent = Legion::Data::Model::Task[evidence[:parent_id]]
+            return false unless child && parent && child[:function_args].is_a?(String) && parent[:results].is_a?(String)
 
-            true
+            json_load(child[:function_args]) == json_load(parent[:results])
           end
 
           def observe_review!(task_id:, status:, context:)
@@ -371,7 +373,10 @@ module Legion
           end
 
           def ready_receipt?(value:)
-            value.is_a?(String) && json_load(value) == { success: true, status: 'ready' }
+            return false unless value.is_a?(String)
+
+            receipt = json_load(value)
+            [{ success: true, status: 'ready' }, { success: true, status: 'ready', initiative: { status: 'ready', stage: 'verify' } }].include?(receipt)
           rescue Legion::JSON::ParseError => e
             handle_exception(e, level: :warn, operation: :validate_workflow_source)
             false
