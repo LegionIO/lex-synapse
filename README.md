@@ -148,7 +148,8 @@ matching pairs, and previews eligible Apollo entries by default.
 {
   "extensions": {
     "synapse": {
-      "crystallize": { "traffic_sample_limit": 250, "emergence_threshold": 5 },
+      "enabled": true,
+      "crystallize": { "enabled": true, "traffic_sample_limit": 250, "emergence_threshold": 5 },
       "challenge": { "impact_weights": { "transform_mutation": 0.65 } },
       "knowledge": { "publish": false }
     }
@@ -158,6 +159,8 @@ matching pairs, and previews eligible Apollo entries by default.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
+| `enabled` | true | Allow Synapse observation and evaluation. Set false to preserve loaded records while withholding those paths. |
+| `crystallize.enabled` | true | Allow scheduled recovery, explicit relationship enrollment and emergent-route discovery. Set false to return an empty crystallize result without changing graph rows. |
 | `routing_strategy` | `direct` | Strategy for new, wrapped and emergent routes, and seeded patterns without a strategy. Explicit choices take precedence. |
 | `crystallize.relationship_ids` | `[]` | Explicitly wrap these active workflow relationships at the next maintenance tick. No relationship is enrolled by default. |
 | `crystallize.outcome_recovery_limit` | 50 | Reconcile this many missed destination outcomes per maintenance tick. Zero disables reconciliation. |
@@ -200,9 +203,11 @@ to 60. `proposals.proactive_interval` defaults to 300. The reporting windows for
 | `workflow_review.min_failures` | 2 | Require this many consecutive distinct failures on one route. Must fit in the history limit. |
 | `workflow_review.max_checks`, `workflow_review.citation_limit` | 5, 4 | Cap checks and recoveries separately and bound the failing task IDs cited by each finding. |
 | `proposals.minimum_sample_size` | 10 | Smallest nonempty sample eligible for analysis. |
+| `proposals.enabled`, `proposals.reactive`, `proposals.proactive` | true, true, true | Enable proposal learning by default. Any explicit false preserves stored proposals while suppressing the selected proposal path. |
 | `proposals.success_sample_limit`, `proposals.drift_sample_limit`, `proposals.routing_sample_limit` | 100, 50, 50 | Sample recent transform attempts or completed downstream deliveries. Zero skips that analysis. The routing limit also bounds samples and review entries in GAIA reflection. |
 | `proposals.pain_correlation_threshold`, `proposals.failure_context_limit` | 3, 10 | Trigger attention review after enough failures and bound the count shared with the reviewer. A zero threshold disables this trigger. |
 | `challenge.impact_weights` | `llm_transform` 0.7, `transform_mutation` 0.5, `attention_mutation` 0.6, `route_change` 0.8, `unknown` 0.5 | Weight each proposal type from 0 to 1. Partial overrides preserve the other weights. |
+| `challenge.enabled` | true | Enable bounded challenge/review cycles. Set false to leave existing proposals and challenges unchanged. |
 | `challenge.minimum_baseline_throughput`, `challenge.maximum_throughput_factor`, `challenge.confidence_impact_scale` | 1, 2, 0.1 | Set the denominator floor and cap for observed impact, and the scale for estimated confidence impact. |
 | `challenge.outcome_observation_window`, `challenge.outcome_success_threshold` | 50, 0.7 | Grade each review once on fresh evidence following application. A zero window suspends grading. |
 | `challenge.challenger_history_limit`, `challenge.reasoning_limit` | 20, 200 | Limit the number of resolved reviews used to estimate trust and the characters retained from reviewer explanations. Zero history uses the starting confidence. |

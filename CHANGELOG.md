@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.67] - 2027-01-01
+### Fixed
+- Make global Synapse observation and crystallize defaults explicitly enabled. An explicit `extensions.synapse.crystallize.enabled: false` now suppresses crystallize enrollment, recovery and emergent-route creation while preserving existing graph controls.
+
 ## [0.4.66] - 2027-01-01
 ### Fixed
 - Clear only a receipt-verified stale observer binding after the native Loader has already restored the exact legacy review row and inactive empty chain. The owner restore command requires the exact install receipt and restored revision, is dry-run capable and idempotent, and never changes the graph or relationship row.

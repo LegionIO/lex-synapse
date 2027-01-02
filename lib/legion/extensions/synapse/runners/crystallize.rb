@@ -16,6 +16,8 @@ module Legion
           include Legion::Settings::Helper
 
           def crystallize(signal_pairs: nil, threshold: settings[:crystallize][:emergence_threshold], **)
+            return { success: true, created: [], count: 0 } unless settings[:crystallize][:enabled] == true
+
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             recover_task_outcomes if signal_pairs.nil?
             created = signal_pairs.nil? ? enroll_relationships : []

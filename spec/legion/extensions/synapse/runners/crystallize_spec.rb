@@ -11,6 +11,16 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Crystallize do
     Legion::Extensions::Synapse::Data::Model::Synapse.where(origin: 'emergent').delete
   end
 
+  it 'honors an explicit false crystallize setting without recovery, enrollment or emergent writes' do
+    pairs = [{ source_function_id: 700, target_function_id: 701, count: 20 }]
+
+    Legion::Settings.with_overlay(extensions: { synapse: { crystallize: { enabled: false } } }) do
+      expect(crystallizer.crystallize(signal_pairs: pairs)).to eq(success: true, created: [], count: 0)
+    end
+
+    expect(Legion::Extensions::Synapse::Data::Model::Synapse.where(source_function_id: 700, target_function_id: 701).count).to be_zero
+  end
+
   describe 'explicit relationship enrollment' do
     let(:ids) { [11, 11, 12, 13, 14] }
 
