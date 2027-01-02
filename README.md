@@ -778,3 +778,7 @@ Transform proposals resolve numeric target function IDs through the shared funct
 ## License
 
 MIT
+
+The review owner preserves Executive's complete committed ready receipt (`success: true`, `status: 'ready'`, and `initiative: { status: 'ready', stage: 'verify' }`) and requires the bound child's arguments to match that parent result exactly. The historical two-field ready receipt remains supported. Extra or contradictory fields do not establish readiness.
+
+For a future owner-selected review install, `Workflow::GaiaReview#call(scope_kind: ..., **)` and `workflow gaia-review enable --scope-kind ...` accept the scope kind explicitly declared by that owner. No scope kind is inferred from a chain name or ID. Existing relationship options are retained and conflicting scope refuses. Status/history expose the stored `scope_kind` and original `install_receipt`; missing historical scope remains nil. Loader's stored revision and Tasker's operational graph revision remain distinct commitments.

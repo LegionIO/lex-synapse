@@ -137,12 +137,24 @@ module Legion
               failure
             end
 
-            def conversion(relationship_id:, chain_id:, expected_revision:, include_disabled: false, **)
+            def valid_scope_kind?(value:, **)
+              value.nil? || (value.is_a?(String) && !value.strip.empty? && value.bytesize <= 512)
+            end
+
+            def owner_scope_kind(options:, **)
+              return if options.nil?
+
+              fields = Legion::JSON.load(options)
+              fields[:scope_kind] if fields.is_a?(Hash)
+            end
+
+            def conversion(relationship_id:, chain_id:, expected_revision:, include_disabled: false, scope_kind: nil, **)
               result = { success: false, relationship_id: relationship_id, chain_id: chain_id, synapse_id: nil,
                          before: nil, after: nil, provenance: {}, after_task_id: nil, loader_preview: nil, conflicts: [] }
               unless relationship_id.is_a?(Integer) && relationship_id.positive? && chain_id.is_a?(Integer) && chain_id.positive?
                 return result.merge(reason: :conflict, conflicts: [:identity])
               end
+              return result.merge(reason: :conflict, conflicts: [:scope_kind]) unless valid_scope_kind?(value: scope_kind)
               unless expected_revision.nil? || (expected_revision.is_a?(String) && !expected_revision.empty?)
                 return result.merge(reason: :conflict, conflicts: [:expected_revision])
               end
@@ -156,7 +168,7 @@ module Legion
               return result unless project_conversion(result: result, row: records[:row], route: records[:route], chain_id: chain_id,
                                                       include_disabled: include_disabled)
 
-              definition = conversion_definition(chain: records[:chain], selected: result[:after])
+              definition = conversion_definition(chain: records[:chain], selected: result[:after], scope_kind: scope_kind)
               return result.merge(reason: :conflict, conflicts: [:definition]) unless definition
 
               result[:definition] = definition
@@ -672,7 +684,7 @@ module Legion
               { extension: extension[:name], runner: runner[:name], function: function[:name], function_id: function[:id] }
             end
 
-            def conversion_definition(chain:, selected:)
+            def conversion_definition(chain:, selected:, scope_kind: nil)
               rows = Legion::Data::Model::Relationship.where(chain_id: chain[:id]).order(:id).all.map(&:values)
               rows.reject! { |row| row[:id] == selected[:id] }
               rows << selected
@@ -692,6 +704,9 @@ module Legion
               return unless options
 
               scope = options.slice(:tenant_id, :scope, :scope_kind, :scope_ref)
+              return if scope_kind && scope.fetch(:scope_kind, scope_kind) != scope_kind
+
+              scope[:scope_kind] = scope_kind if scope_kind
               { name: chain[:name], version: '1', description: 'Optional observations of existing workflow relationships', requires: [], settings: {},
                 chain_id: chain[:id], active: false, relationships: relationships }.merge(scope)
             end

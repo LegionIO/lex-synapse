@@ -72,11 +72,11 @@ RSpec.describe Legion::Extensions::Synapse::CLI::GaiaReview do
 
     capture_output do
       described_class.start(['enable', '--dry-run', '--chain-id', '2', '--relationship-ids', '41',
-                             '--expected-revision', 'r0', '--json'])
+                             '--expected-revision', 'r0', '--scope-kind', 'partnership', '--json'])
     end
 
     expect(Legion::Extensions::Synapse::Workflow::GaiaReview).to have_received(:new).with(mode: :enable, dry_run: true)
-    expect(policy).to have_received(:call).with(expected_revision: 'r0', chain_id: 2, relationship_ids: [41])
+    expect(policy).to have_received(:call).with(expected_revision: 'r0', chain_id: 2, relationship_ids: [41], scope_kind: 'partnership')
   end
 
   it 'passes an exact receipt file and restored revision to the dry-run owner restore' do

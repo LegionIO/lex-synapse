@@ -38,6 +38,7 @@ module Legion
           option :config_dir, type: :string, desc: 'Config directory path'
           option :dry_run, type: :boolean, default: false, desc: 'Preview without writing'
           option :expected_revision, type: :string, desc: 'Current native stored graph revision'
+          option :scope_kind, type: :string, desc: 'Explicit scope kind from the selected workflow owner'
           option :chain_id, type: :numeric, desc: 'Existing target chain for the review relationship'
           option :relationship_ids, type: :array, default: [], desc: 'Existing review relationship IDs to retain'
           def enable(**)
@@ -77,6 +78,7 @@ module Legion
           option :expected_revision, type: :string, desc: 'Current native stored graph revision'
           option :chain_id, type: :numeric, desc: 'Existing target chain for the review relationship'
           option :relationship_ids, type: :array, default: [], desc: 'Existing review relationship IDs to retain'
+          option :scope_kind, type: :string, desc: 'Explicit scope kind from the selected workflow owner for --enable'
           option :install_receipt_file, type: :string, desc: 'Exact Loader install receipt JSON file for --restore'
           def gaia_review(**)
             execute_review(mode: nil)
@@ -100,6 +102,7 @@ module Legion
                 Legion::Data.load_models unless (required - Array(Legion::Data::Models.loaded_models)).empty?
                 inputs = { expected_revision: options[:expected_revision], chain_id: positive_id(value: options[:chain_id], name: 'chain_id'),
                            relationship_ids: Array(options[:relationship_ids]).map { |id| positive_id(value: id, name: 'relationship_ids') } }
+                inputs[:scope_kind] = options[:scope_kind] if options[:scope_kind]
                 inputs[:install_receipt] = install_receipt(mode: mode) if mode == :restore
                 plan.call(**inputs)
               end
