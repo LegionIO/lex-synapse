@@ -38,6 +38,20 @@ RSpec.describe Legion::Extensions::Synapse::CLI::GaiaReview do
     end
   end
 
+  it 'formats invalid legacy mode combinations and exits before connecting or invoking policy' do
+    stub_const('Legion::CLI::Error', Class.new(StandardError))
+    formatter = double('formatter', error: nil)
+    allow(Legion::CLI::Output::Formatter).to receive(:new).and_return(formatter)
+    expect(Legion::CLI::Connection).not_to receive(:with_shared_data)
+    expect(Legion::Extensions::Synapse::Workflow::GaiaReview).not_to receive(:new)
+
+    [%w[gaia-review --status --enable], %w[gaia-review --history --dry-run]].each do |arguments|
+      expect { described_class.start(arguments) }.to raise_error(SystemExit) { |error| expect(error.status).to eq(1) }
+    end
+    expect(formatter).to have_received(:error).with(/Choose only one/)
+    expect(formatter).to have_received(:error).with(/Use --dry-run only/)
+  end
+
   it 'renders the exact stored install receipt through trailing status JSON' do
     receipt = { success: true, adopted_before: [{ before: { id: 41 }, after: { id: 41, chain_id: 2 } }] }
     policy = instance_double(Legion::Extensions::Synapse::Workflow::GaiaReview,

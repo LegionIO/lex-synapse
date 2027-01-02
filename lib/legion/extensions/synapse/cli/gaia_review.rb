@@ -79,19 +79,20 @@ module Legion
           option :relationship_ids, type: :array, default: [], desc: 'Existing review relationship IDs to retain'
           option :install_receipt_file, type: :string, desc: 'Exact Loader install receipt JSON file for --restore'
           def gaia_review(**)
-            execute_review(mode: selected_mode)
+            execute_review(mode: nil)
           end
           default_task :status
 
           no_commands do
             def execute_review(mode:)
-              raise Legion::CLI::Error, 'Use --dry-run only with enable, disable or restore' if options[:dry_run] && %i[status history].include?(mode)
-
               require 'legion/cli/connection'
               require 'legion/cli/output'
 
               out = Legion::CLI::Output::Formatter.new(json:  options[:json] || parent_options&.[](:json),
                                                        color: !(options[:no_color] || parent_options&.[](:no_color)))
+              mode ||= selected_mode
+              raise Legion::CLI::Error, 'Use --dry-run only with enable, disable or restore' if options[:dry_run] && %i[status history].include?(mode)
+
               configure_directory
               plan = Legion::Extensions::Synapse::Workflow::GaiaReview.new(mode: mode, dry_run: options[:dry_run] == true)
               result = Legion::CLI::Connection.with_shared_data(read_only: %i[status history].include?(mode) || options[:dry_run] == true) do

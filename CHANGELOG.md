@@ -3,6 +3,7 @@
 ## [0.4.69] - 2027-01-02
 ### Fixed
 - Return explicit job results for blast-tier queries and challenge cycles, with pending proposal data under a named collection. Keep standalone Client tier and proposal queries compatible and hide blast-radius implementation helpers from job discovery.
+- Handle invalid legacy GAIA review option combinations through the owner's native CLI formatter and failure exit before shared Data connects or workflow policy runs.
 
 ## [0.4.68] - 2027-01-02
 ### Fixed
