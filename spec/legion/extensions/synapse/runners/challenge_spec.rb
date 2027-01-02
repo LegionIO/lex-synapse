@@ -43,7 +43,24 @@ RSpec.describe Legion::Extensions::Synapse::Runners::Challenge do
 
   it 'allows host dispatch even when the included blast radius runner already supplies the host helpers' do
     expect(described_class).to respond_to(:challenge_proposal, :pending_challenges, :apply_proposal, :resolve_challenge_outcomes, :run_challenge_cycle)
-    expect(described_class.pending_challenges(trace_id: 7)).to eq([])
+    expect(described_class.pending_challenges(trace_id: 7)).to eq(success: true, proposals: [], count: 0)
+  end
+
+  it 'returns plain named proposal data from the job while retaining standalone client records' do
+    proposal
+    result = described_class.pending_challenges(limit: 1, trace_id: 7)
+    expect(result).to include(success: true, count: 1, proposals: [include(id: proposal.id)])
+    expect(result[:proposals]).to all(be_a(Hash))
+    expect(runner.pending_challenges(limit: 1).map(&:id)).to eq([proposal.id])
+    expect { described_class.pending_challenges(limit: 0) }.to raise_error(ArgumentError, /limit/)
+  end
+
+  it 'returns explicit success for completed and disabled cycles without starting a review' do
+    expect(described_class.run_challenge_cycle(trace_id: 7)).to eq(success: true, challenged: 0, deferred: 0, applied: 0, resolved: 0)
+    settings_default[:outcome_observation_window] = 0
+    expect(described_class.run_challenge_cycle).to include(success: true, resolved: 0)
+    settings_default[:enabled] = false
+    expect(described_class.run_challenge_cycle).to eq(success: true, challenged: 0, deferred: 0, applied: 0, resolved: 0)
   end
 
   describe '#pending_challenges' do

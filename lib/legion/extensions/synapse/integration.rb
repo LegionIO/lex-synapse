@@ -329,10 +329,13 @@ module Legion
               (result.is_a?(Hash) || (result.is_a?(Array) && result.one?)) && payload[:options][:args] == value
           end
 
-          def current_observation?(signal:)
+          def current_observation?(signal:, outcome:)
             route = Legion::Extensions::Synapse::Data::Model::Synapse[signal[:synapse_id]]
             if route && !route.values[:observation_binding].nil?
               return false unless Legion::Extensions::Synapse::Helpers::RelationshipWrapper.observation_binding(synapse: route.values)
+
+              task = Legion::Data::Model::Task[signal[:task_id]]
+              return false unless task && task_outcome(status: task[:status]) == outcome
 
               saved = Legion::Extensions::Synapse::Data::Model::SynapseSignal[signal[:id]]
               claim = saved && saved[:evaluation_result].is_a?(String) && Legion::JSON.load(saved[:evaluation_result])
@@ -512,7 +515,7 @@ module Legion
           end
 
           def apply_outcome(signal:, outcome:)
-            return 0 unless current_observation?(signal: signal)
+            return 0 unless current_observation?(signal: signal, outcome: outcome)
 
             if Legion::Extensions::Synapse::Data::Model::SynapseSignal::NEUTRAL_OUTCOMES.include?(outcome.to_s)
               # Preserve eligibility for a later receipt, including legacy

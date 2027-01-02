@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.4.69] - 2027-01-02
+### Fixed
+- Return explicit job results for blast-tier queries and challenge cycles, with pending proposal data under a named collection. Keep standalone Client tier and proposal queries compatible and hide blast-radius implementation helpers from job discovery.
+- Handle invalid legacy GAIA review option combinations through the owner's native CLI formatter and failure exit before shared Data connects or workflow policy runs.
+
+## [0.4.68] - 2027-01-02
+### Fixed
+- Require an existing bound observation's task to have committed the matching outcome before scoring an event. Premature or contradictory notifications retain the pending signal for bounded recovery without awarding credit or a penalty.
+
 ## [0.4.67] - 2027-01-01
 ### Fixed
 - Make global Synapse observation and crystallize defaults explicitly enabled. An explicit `extensions.synapse.crystallize.enabled: false` now suppresses crystallize enrollment, recovery and emergent-route creation while preserving existing graph controls.

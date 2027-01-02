@@ -38,6 +38,9 @@ module Legion
         include Legion::Extensions::Synapse::Runners::BlastRadius
         include Legion::Extensions::Synapse::Runners::Challenge
 
+        # Preserve the standalone scalar helpers without exposing them as jobs.
+        public :blast_multiplier_for, :requires_llm_review?
+
         attr_reader :conditioner_client, :transformer_client
 
         # Client is nested below the gem namespace, outside a runner boundary.
@@ -141,6 +144,14 @@ module Legion
 
         def run_challenge_cycle(transformer_client: @transformer_client, **)
           super(transformer_client: transformer_client)
+        end
+
+        def blast_tier(synapse_id:, **)
+          super(synapse_id: synapse_id)[:tier]
+        end
+
+        def pending_challenges(limit: nil, **)
+          pending_review_rows(limit: limit)
         end
 
         def challenges(proposal_id:, **)

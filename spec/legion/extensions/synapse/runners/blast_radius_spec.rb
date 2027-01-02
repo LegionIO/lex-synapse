@@ -11,6 +11,24 @@ RSpec.describe Legion::Extensions::Synapse::Runners::BlastRadius do
     Legion::Extensions::Synapse::Data::Model::Synapse.each(&:delete)
   end
 
+  it 'exposes only keyword jobs and keeps scalar implementation helpers on the standalone client' do
+    expect(described_class.public_instance_methods(false)).to match_array(%i[compute blast_tier])
+    %i[compute blast_tier].each do |function|
+      expect(described_class.instance_method(function).parameters.map(&:first) - %i[keyreq key keyrest]).to be_empty
+      expect(described_class.definition_for(function)[:outputs]).to have_key(:success)
+    end
+    expect(described_class.private_instance_methods(false)).to include(:blast_multiplier_for, :requires_llm_review?)
+    expect(runner).to respond_to(:blast_multiplier_for, :requires_llm_review?)
+  end
+
+  it 'returns an explicit job result for both a stored tier and an unknown synapse' do
+    synapse = make_synapse
+    synapse.update(blast_radius: 'HIGH')
+    job = Object.new.extend(described_class)
+    expect(job.blast_tier(synapse_id: synapse.id, trace_id: 7)).to eq(success: true, synapse_id: synapse.id, tier: 'HIGH')
+    expect(job.blast_tier(synapse_id: 99_999)).to eq(success: false, synapse_id: 99_999, error: 'synapse not found')
+  end
+
   def make_synapse(source_id: nil, target_id: nil, status: 'active', throughput: 1.0, confidence: 0.7)
     Legion::Extensions::Synapse::Data::Model::Synapse.create(
       source_function_id:  source_id,

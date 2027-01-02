@@ -18,6 +18,24 @@ module Legion
           TIER_MED      = 'MED'
           TIER_LOW      = 'LOW'
 
+          # Standalone clients do not load the optional Host definition DSL.
+          if Legion::Extensions.const_defined?(:Definitions, false)
+            extend Legion::Extensions::Definitions
+
+            definition :compute,
+                       desc:        'Recompute blast-radius tiers from the active synapse graph.',
+                       mcp_exposed: false,
+                       inputs:      {},
+                       outputs:     { success: { type: :boolean }, updated: { type: :integer }, skipped: { type: :integer },
+                                  error: { type: :string, required: false } }
+            definition :blast_tier,
+                       desc: 'Read the stored blast-radius tier for one synapse.',
+                       mcp_exposed: false, idempotent: true,
+                       inputs: { synapse_id: { type: :integer, required: true } },
+                       outputs: { success: { type: :boolean }, synapse_id: { type: :integer }, tier: { type: :string, required: false },
+                                  error: { type: :string, required: false } }
+          end
+
           def compute(**)
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             unless data_connected?
@@ -61,10 +79,12 @@ module Legion
           def blast_tier(synapse_id:, **)
             synapse = Legion::Extensions::Synapse::Data::Model::Synapse[synapse_id]
             log.debug { "blast_tier synapse_id=#{synapse_id} tier=#{synapse&.blast_radius}" }
-            return nil unless synapse
+            return { success: false, synapse_id: synapse_id, error: 'synapse not found' } unless synapse
 
-            synapse.blast_radius
+            { success: true, synapse_id: synapse.id, tier: synapse.blast_radius }
           end
+
+          private
 
           def blast_multiplier_for(blast_radius_tier)
             tier = blast_radius_tier.to_s.upcase
@@ -79,8 +99,6 @@ module Legion
             log.debug { "requires_llm_review tier=#{tier} required=#{required}" }
             required
           end
-
-          private
 
           def build_graph(synapses)
             graph = Hash.new { |h, k| h[k] = [] }

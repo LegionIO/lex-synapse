@@ -379,6 +379,27 @@ RSpec.describe Legion::Extensions::Synapse::Runners::GaiaReport, 'workflow revie
       expect(integration.recover_outcomes(limit: 4)).to eq(recorded: 0)
     end
 
+    it 'scores an existing observation only after the child commits the matching outcome' do
+      job = bound_delivery(parent_id: 101, child_id: 102, child_status: 'task.running')
+      target = { task_id: job[:task].id, runner_class: job[:runner], function: job[:function] }
+      expect(integration.record_observation!(**target)).to include(recorded: true)
+      signal = signals.first(task_id: job[:task].id)
+
+      { success: 'task.completed', failed: 'task.failed', skipped: 'task.skipped' }.each do |outcome, status|
+        expect(integration.record_outcome(**target, outcome: outcome, status: status)).to eq(recorded: 0)
+      end
+      expect(signal.refresh.downstream_outcome).to be_nil
+      expect(workflow.refresh.confidence).to eq(0.7)
+
+      job[:task].update(status: 'task.completed')
+      expect(integration.record_outcome(**target, outcome: :failed, status: 'task.failed')).to eq(recorded: 0)
+      expect(integration.recover_outcomes(limit: 1)).to eq(recorded: 1)
+      expect(integration.record_outcome(**target, outcome: :success, status: 'task.completed')).to eq(recorded: 0)
+      expect(signal.refresh.downstream_outcome).to eq('success')
+      expect(signals.where(task_id: job[:task].id).count).to eq(1)
+      expect(workflow.refresh.confidence).to be_within(0.00001).of(0.72)
+    end
+
     it 'persists the original complete Loader receipt while enrolling the bound route' do
       route = workflow
       edge = Legion::Data::Model::Relationship[route.relationship_id]
