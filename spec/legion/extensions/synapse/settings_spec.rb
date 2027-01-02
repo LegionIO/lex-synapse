@@ -33,6 +33,8 @@ RSpec.describe Legion::Extensions::Synapse, 'settings registration' do
         abort 'nested defaults missing' unless confidence.starting_score(origin: :emergent) == 0.3
         abort 'zero lost' unless client.settings[:confidence][:related_topic_weight].zero?
         abort 'false lost' if proposals.reactive? || client.settings[:challenge][:enabled]
+        abort 'observation default missing' unless client.settings[:enabled] == true
+        abort 'crystallize default missing' unless client.settings[:crystallize][:enabled] == true
         abort 'default impact missing' unless client.settings[:challenge][:impact_weights][:route_change] == 0.8
         abort 'explicit weight lost' unless client.settings[:challenge][:impact_weights][:transform_mutation].zero?
         abort 'wrong blast multiplier' unless client.blast_multiplier_for('HIGH') == 0.25
@@ -44,6 +46,8 @@ RSpec.describe Legion::Extensions::Synapse, 'settings registration' do
         Legion::Settings.reload!
         abort 'old value retained' unless confidence.starting_score(origin: :explicit) == 0.7
         abort 'no default after reload' unless proposals.reactive?
+        abort 'observation default lost after reload' unless client.settings[:enabled] == true
+        abort 'crystallize default lost after reload' unless client.settings[:crystallize][:enabled] == true
         abort 'wrong decay after reload' unless confidence.decay(confidence: 1.0) == 0.4
         abort 'stale impact' unless client.settings[:challenge][:impact_weights][:transform_mutation] == 0.5
         abort 'stale multiplier' unless client.blast_multiplier_for('HIGH') == 2.0
