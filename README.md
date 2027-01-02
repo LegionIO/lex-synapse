@@ -657,6 +657,8 @@ Three-field records without the stored revision remain unverified.
 The existing outcome listener and bounded recovery automatically observe genuine
 bound work, checking native task/parent identity, scope, attempts, final arguments
 and the original child key. They neither issue execution claims nor dispatch work.
+An existing bound signal is scored only when the persisted child's status matches
+the outcome. Premature or contradictory event hints leave it pending for recovery.
 Existing signals and attachments take precedence. Ambiguous older fanout and
 legacy overlap remain unassessed instead of earning unsupported confidence credit.
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.68] - 2027-01-02
+### Fixed
+- Require an existing bound observation's task to have committed the matching outcome before scoring an event. Premature or contradictory notifications retain the pending signal for bounded recovery without awarding credit or a penalty.
+
 ## [0.4.67] - 2027-01-01
 ### Fixed
 - Make global Synapse observation and crystallize defaults explicitly enabled. An explicit `extensions.synapse.crystallize.enabled: false` now suppresses crystallize enrollment, recovery and emergent-route creation while preserving existing graph controls.
